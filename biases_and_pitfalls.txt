@@ -1,0 +1,8 @@
+1. LLM cutoff leakage: Never trust historical LLM backtests; calibrate prompts only on post-cutoff quarters or anonymized transcripts and filings.
+2. NSE series switches: Enforce SERIES == 'EQ' and check ASM/GSM surveillance status before computing delivery ratios or moving averages.
+3. Standalone vs. consolidated mix-ups: Enforce a per-ISIN accounting rule preferring Consolidated statements, never mixing Standalone and Consolidated in TTM calculations.
+4. Demergers & dilution spikes: Flag >20% single-day adjusted price jumps or >5% share-count jumps to catch unadjusted demergers, QIPs, and warrant conversions.
+5. Missing-transcript bias: Separate disclosure coverage tags from qualitative scores and surface strong quant setups with thin disclosures in a "Quant-Only Watch" list.
+6. Sector clustering: Cap single-sector concentration (e.g., max 3–4 names entering the LLM stage and max 2–3 in the final shortlist).
+7. Churn, friction & complexity: Use rank hysteresis (enter top 25, exit below 50) to limit tax/slippage churn, and cut signals needing >50 lines of brittle adapter code.
+8. Governance edge cases: Exempt zero-promoter professionally managed firms from minimum promoter-holding filters, and inspect credit rationales/footnotes for NDUs and holding-company debt.
