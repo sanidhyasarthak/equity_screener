@@ -1,0 +1,264 @@
+project:
+  name: "nse-alpha-pipeline"
+  db_path: "data/pipeline.duckdb"
+  raw_dir: "data/raw"
+  processed_dir: "data/processed"
+
+universe:
+  mcap_rank_min: 150
+  mcap_rank_max: 500
+  min_median_60d_traded_val_cr: 5.0
+  liquidity_lookback_trading_days: 60
+  min_trading_days_observed: 40
+  required_series: "EQ"
+  exclude_asm_stage_min: 2
+  exclude_all_gsm: true
+  min_listing_years: 3.0
+  bfsi_include_keywords:
+    - "financial services"
+    - "bank"
+    - "banking"
+    - "nbfc"
+    - "non banking financial"
+    - "housing finance"
+    - "hfc"
+    - "microfinance"
+    - "life insurance"
+    - "general insurance"
+    - "insurer"
+    - "insurance"
+    - "financial institution"
+    - "consumer finance"
+    - "rural finance"
+  bfsi_exclude_keywords:
+    - "exchange"
+    - "depository"
+    - "depositories"
+    - "clearing"
+    - "asset management"
+    - "amc"
+    - "mutual fund"
+    - "broking"
+    - "stockbroking"
+    - "broker"
+    - "registrar"
+    - "rta"
+    - "credit rating"
+    - "rating agency"
+    - "rating"
+    - "ratings"
+    - "wealth management"
+    - "wealth"
+    - "fintech"
+    - "financial technology"
+    - "investment company"
+    - "holding company"
+    - "capital market"
+    - "capital markets"
+    - "securities"
+  bfsi_include_tickers: []
+  bfsi_exclude_tickers:
+    - "CDSL"
+    - "BSE"
+    - "MCX"
+    - "CAMS"
+    - "KFINTECH"
+    - "CRISIL"
+    - "ICRA"
+    - "CARERATING"
+    - "HDFCAMC"
+    - "NAM-INDIA"
+    - "UTIAMC"
+    - "ABSLAMC"
+    - "ANGELONE"
+    - "MOTILALOFS"
+    - "360ONE"
+    - "ANANDRATHI"
+    - "NUVAMA"
+    - "CHOICEIN"
+    - "POLICYBZR"
+    - "PAYTM"
+    - "TATAINVEST"
+    - "IEX"
+  value_chain_themes:
+    POWER_T_AND_D:
+      - "transformer"
+      - "transformers"
+      - "switchgear"
+      - "power transmission"
+      - "transmission"
+      - "heavy electrical"
+      - "electrical equipment"
+      - "power equipment"
+      - "cable"
+      - "cables"
+      - "conductor"
+      - "conductors"
+      - "power epc"
+      - "smart meter"
+      - "smart meters"
+    DEFENCE_AEROSPACE:
+      - "aerospace"
+      - "defense"
+      - "defence"
+      - "shipbuilding"
+      - "explosives"
+      - "ammunition"
+    EMS_ELECTRONICS:
+      - "electronic manufacturing"
+      - "ems"
+      - "consumer electronics"
+      - "industrial electronics"
+      - "semiconductor"
+      - "pcb"
+    CDMO_API_PHARMA:
+      - "cdmo"
+      - "cmo"
+      - "api"
+      - "bulk drug"
+      - "bulk drugs"
+      - "pharmaceutical"
+      - "pharmaceuticals"
+      - "pharma"
+      - "biotechnology"
+      - "healthcare"
+      - "hospital"
+      - "hospitals"
+    AUTO_ANCILLARIES:
+      - "auto component"
+      - "auto components"
+      - "auto ancillary"
+      - "auto ancillaries"
+      - "tyre"
+      - "tyres"
+      - "automobile"
+      - "automotive"
+      - "casting"
+      - "forging"
+      - "bearing"
+      - "bearings"
+    SPECIALTY_CHEMICALS:
+      - "specialty chemical"
+      - "specialty chemicals"
+      - "speciality chemical"
+      - "speciality chemicals"
+      - "agrochemical"
+      - "agrochemicals"
+      - "pesticide"
+      - "pesticides"
+      - "fluorochemical"
+      - "chemical"
+      - "chemicals"
+      - "dyes"
+      - "pigment"
+      - "pigments"
+    BUILDING_MATERIALS_REALTY:
+      - "cement"
+      - "ceramic"
+      - "ceramics"
+      - "sanitaryware"
+      - "plywood"
+      - "laminate"
+      - "laminates"
+      - "pipes"
+      - "paint"
+      - "paints"
+      - "realty"
+      - "real estate"
+      - "residential"
+      - "construction"
+      - "construction materials"
+    IT_SERVICES:
+      - "computers - software"
+      - "software"
+      - "it enabled"
+      - "it - software"
+      - "it - services"
+      - "it consulting"
+      - "information technology"
+      - "digital"
+      - "consulting"
+    LENDING_BANKS:
+      - "public sector bank"
+      - "private sector bank"
+      - "small finance bank"
+      - "bank"
+      - "banks"
+      - "banking"
+    LENDING_NBFC_HFC:
+      - "nbfc"
+      - "non banking financial"
+      - "housing finance"
+      - "microfinance"
+      - "financial institution"
+      - "consumer finance"
+      - "fincorp"
+      - "finance"
+    INSURANCE:
+      - "life insurance"
+      - "general insurance"
+      - "insurer"
+      - "insurance"
+    CAPITAL_MARKETS:
+      - "exchange"
+      - "depository"
+      - "depositories"
+      - "asset management"
+      - "amc"
+      - "stockbroking"
+      - "broking"
+      - "wealth management"
+      - "wealth"
+      - "credit rating"
+      - "ratings"
+      - "registrar"
+      - "capital market"
+      - "capital markets"
+      - "securities"
+  portfolio_holdings: []
+
+quant:
+  frozen_until_quarter: "FY28_Q2"
+  subsidiary_divergence_threshold_pct: 15.0
+  pending_dilution_flag_pct: 5.0
+  equity_raises_3y_flag_count: 2
+  demerger_lookback_months: 36
+  non_bfsi_disqualifiers:
+    max_promoter_pledge_pct: 15.0
+    require_positive_3y_cfo_to_ebitda: true
+    max_consecutive_negative_cfo_years: 2
+    disqualify_on_auditor_qualification_or_resignation: true
+    max_receivable_days_drift_vs_rev_pct: 25.0
+  bfsi_disqualifiers:
+    disqualify_on_rising_gnpa_nnpa: true
+    min_pcr_vs_peer_floor_pct: 5.0
+    max_credit_cost_spike_bps: 100
+    disqualify_on_auditor_qualification_or_resignation: true
+  composite_weights:
+    universe_percentile_weight: 0.50
+    sector_percentile_weight: 0.50
+    quality_weight: 0.30
+    growth_weight: 0.25
+    valuation_weight: 0.25
+    reinvestment_weight: 0.20
+  cwip_to_gross_block_exemption: 0.20
+  sector_feeder_cap: 7
+  stage3_pool_target: [40, 60]
+
+qualitative:
+  token_budget: [25000, 50000]
+  pass1_keep_count: 20
+  finalist_count: 12
+  mlx_model: "mlx-community/Llama-3.3-70B-Instruct-6bit"
+  quote_fuzzy_threshold: 0.90
+  anonymize_entities: true
+
+portfolio:
+  max_sector_weight_pct: 25.0
+  max_stocks_per_value_chain: 2
+  exit_rank_threshold: 45
+  exit_consecutive_quarters: 2
+  stcg_rate: 0.20
+  ltcg_rate: 0.125
+  ltcg_exemption_inr: 125000
+  tax_gate_hold_months_range: [9, 12]

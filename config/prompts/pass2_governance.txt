@@ -1,0 +1,4 @@
+Stage 3 Prompt Placeholder (Phase 4)
+Pass 2: Governance, CARO / Key Audit Matters, RPTs & Contingent Liabilities
+Input prefix: Reused KV-cached Verified Fact JSON + Anonymized Dossier (COMPANY_X)
+Output: Strict Pydantic JSON with verbatim_quote and doc_ref per claim.

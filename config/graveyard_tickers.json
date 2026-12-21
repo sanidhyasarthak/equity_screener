@@ -1,0 +1,146 @@
+[
+  {
+    "ticker": "DHFL",
+    "company_name": "Dewan Housing Finance Corporation Limited",
+    "blowup_year": 2019,
+    "pre_collapse_fy": "FY18",
+    "failure_category": "ACCOUNTING_FRAUD_AND_ALM_MISMATCH",
+    "notes": "Alleged fund diversion via shell entities, commercial paper rollover freeze, insolvency resolution."
+  },
+  {
+    "ticker": "YESBANK",
+    "company_name": "Yes Bank Limited",
+    "blowup_year": 2020,
+    "pre_collapse_fy": "FY19",
+    "failure_category": "ASSET_QUALITY_AND_GOVERNANCE",
+    "notes": "Under-reported corporate NPAs, divergence from RBI audit, regulatory moratorium and reconstruction."
+  },
+  {
+    "ticker": "PCJEWELLER",
+    "company_name": "PC Jeweller Limited",
+    "blowup_year": 2018,
+    "pre_collapse_fy": "FY17",
+    "failure_category": "CORPORATE_GOVERNANCE_AND_WORKING_CAPITAL",
+    "notes": "Governance concerns, related-party/buyback withdrawal, rising inventory/receivables, debt restructuring."
+  },
+  {
+    "ticker": "VAKRANGEE",
+    "company_name": "Vakrangee Limited",
+    "blowup_year": 2018,
+    "pre_collapse_fy": "FY17",
+    "failure_category": "AUDITOR_RESIGNATION_AND_CASHFLOW",
+    "notes": "Sudden PwC resignation citing insufficient audit evidence on cash/sales; severe de-rating."
+  },
+  {
+    "ticker": "KWALITY",
+    "company_name": "Kwality Limited",
+    "blowup_year": 2018,
+    "pre_collapse_fy": "FY17",
+    "failure_category": "WORKING_CAPITAL_AND_PLEDGE_SPIRAL",
+    "notes": "Rapidly rising receivables, high debt, promoter pledge invocation, insolvency liquidation."
+  },
+  {
+    "ticker": "MANPASAND",
+    "company_name": "Manpasand Beverages Limited",
+    "blowup_year": 2018,
+    "pre_collapse_fy": "FY17",
+    "failure_category": "AUDITOR_RESIGNATION_AND_FRAUD",
+    "notes": "Deloitte resigned citing non-cooperation; subsequent GST fraud allegations and delisting."
+  },
+  {
+    "ticker": "COX&KINGS",
+    "company_name": "Cox & Kings Limited",
+    "blowup_year": 2019,
+    "pre_collapse_fy": "FY18",
+    "failure_category": "FUND_SIPHONING_AND_DEBT_DEFAULT",
+    "notes": "Fictitious receivables/sales, commercial paper defaults, NCLT liquidation."
+  },
+  {
+    "ticker": "JETAIRWAYS",
+    "company_name": "Jet Airways (India) Limited",
+    "blowup_year": 2019,
+    "pre_collapse_fy": "FY18",
+    "failure_category": "LEVERAGE_AND_NEGATIVE_CFO",
+    "notes": "Negative net worth, recurring cash burn, auditor going-concern doubts, grounded fleet and liquidation."
+  },
+  {
+    "ticker": "RCOM",
+    "company_name": "Reliance Communications Limited",
+    "blowup_year": 2017,
+    "pre_collapse_fy": "FY16",
+    "failure_category": "LEVERAGE_AND_ASSET_STRESS",
+    "notes": "Unsustainable debt load, collapsing EBITDA/CFO, covenant breaches, insolvency proceedings."
+  },
+  {
+    "ticker": "VIDEOIND",
+    "company_name": "Videocon Industries Limited",
+    "blowup_year": 2017,
+    "pre_collapse_fy": "FY16",
+    "failure_category": "LEVERAGE_AND_RPT_CONCERNS",
+    "notes": "High consolidated debt, cross-collateralized group loans, poor cash conversion, NCLT."
+  },
+  {
+    "ticker": "SINTEX",
+    "company_name": "Sintex Industries Limited",
+    "blowup_year": 2019,
+    "pre_collapse_fy": "FY18",
+    "failure_category": "PLEDGE_SPIRAL_AND_FCCB_DILUTION",
+    "notes": "Heavy promoter pledging, repeated FCCB/equity dilution, demerger complexity, insolvency."
+  },
+  {
+    "ticker": "RELCAPITAL",
+    "company_name": "Reliance Capital Limited",
+    "blowup_year": 2019,
+    "pre_collapse_fy": "FY18",
+    "failure_category": "HOLDCO_DEBT_AND_AUDITOR_RESIGNATION",
+    "notes": "Inter-corporate deposits to group entities, PwC resignation under Section 143(12), NCLT."
+  },
+  {
+    "ticker": "HDIL",
+    "company_name": "Housing Development and Infrastructure Limited",
+    "blowup_year": 2019,
+    "pre_collapse_fy": "FY18",
+    "failure_category": "RPT_FRAUD_AND_PLEDGE_SPIRAL",
+    "notes": "PMC Bank exposure scandal, promoter pledging, stalled inventory, insolvency."
+  },
+  {
+    "ticker": "BCG",
+    "company_name": "Brightcom Group Limited",
+    "blowup_year": 2023,
+    "pre_collapse_fy": "FY22",
+    "failure_category": "ACCOUNTING_FRAUD_AND_SEBI_ORDER",
+    "notes": "SEBI interim order citing overstated profits, impaired intangible assets, preferential allotment irregularities."
+  },
+  {
+    "ticker": "CGPOWER",
+    "company_name": "CG Power and Industrial Solutions Limited",
+    "blowup_year": 2019,
+    "pre_collapse_fy": "FY18",
+    "failure_category": "UNAUTHORIZED_RPT_AND_OFF_BS_LIABILITIES",
+    "notes": "Undisclosed guarantees/advances to related parties, material restatement before Tube Investments takeover."
+  },
+  {
+    "ticker": "SITI",
+    "company_name": "Siti Networks Limited",
+    "blowup_year": 2019,
+    "pre_collapse_fy": "FY18",
+    "failure_category": "PROMOTER_PLEDGE_AND_DEBT_DEFAULT",
+    "notes": "High promoter pledge within Essel group, continuous losses, debt defaults, CIRP."
+  },
+  {
+    "ticker": "MCLEODRUSS",
+    "company_name": "McLeod Russel India Limited",
+    "blowup_year": 2019,
+    "pre_collapse_fy": "FY18",
+    "failure_category": "SUBSIDIARY_DIVERGENCE_AND_PLEDGE",
+    "notes": "Group inter-corporate advances, promoter pledge cascade, debt default and restructuring."
+  },
+  {
+    "ticker": "GENSOL",
+    "company_name": "Gensol Engineering Limited",
+    "blowup_year": 2025,
+    "pre_collapse_fy": "FY24",
+    "failure_category": "DILUTION_RPT_AND_FUND_DIVERSION",
+    "notes": "Frequent warrant/equity raises, related-party transactions, debt servicing stress, SEBI enforcement."
+  }
+]

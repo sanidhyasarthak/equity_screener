@@ -1,0 +1,4 @@
+Stage 3 Prompt Placeholder (Phase 4)
+Pass 1: Business Model, Moat Durability & Margin-Cycle Crowding
+Input prefix: Verified Fact JSON + Anonymized Dossier (COMPANY_X)
+Output: Strict Pydantic JSON with verbatim_quote and doc_ref per claim.
