@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -21,6 +22,9 @@ from src.ingestion.tapetide_client import (
     parse_search_stocks_response,
 )
 from src.ingestion.universe_builder import build_universe
+from tests.log_helpers import check, log_gate_result
+
+log = logging.getLogger("tests.tapetide_client")
 
 
 def _build_daily_bars(start: date, count: int, price: float = 100.0, volume: int = 1_000_000):
@@ -41,24 +45,30 @@ def _build_daily_bars(start: date, count: int, price: float = 100.0, volume: int
             }
         )
         current += timedelta(days=1)
+    log.debug("  built %d daily bars from %s at price=%s volume=%s", count, start, price, volume)
     return {"data": rows}
 
 
 def test_tapetide_config_defaults_and_factory() -> None:
+    log.info("Default config is stub mode, and the factory returns the client for each mode")
     settings = load_settings("config/settings.yaml")
-    assert settings.tapetide.mode == "stub"
-    assert isinstance(create_tapetide_client(settings.tapetide), StubTapetideClient)
-    assert isinstance(
-        create_tapetide_client(TapetideConfig(mode="mcp")),
-        TapetideMCPClient,
-    )
-    assert isinstance(
-        create_tapetide_client(TapetideConfig(mode="rest")),
-        TapetideRESTClient,
-    )
+    check("settings.tapetide.mode", settings.tapetide.mode, "stub")
+    for cfg, expected_cls in [
+        (settings.tapetide, StubTapetideClient),
+        (TapetideConfig(mode="mcp"), TapetideMCPClient),
+        (TapetideConfig(mode="rest"), TapetideRESTClient),
+    ]:
+        client = create_tapetide_client(cfg)
+        log.info("  mode=%r -> %s", cfg.mode, type(client).__name__)
+        check(
+            f"isinstance(client, {expected_cls.__name__})",
+            isinstance(client, expected_cls),
+            True,
+        )
 
 
 def test_parse_screen_stocks_response_skips_numeric_bse_codes() -> None:
+    log.info("Screener results: numeric BSE-only codes are skipped when nse_only=True")
     payload = {
         "total_results": 2,
         "results": [
@@ -77,14 +87,16 @@ def test_parse_screen_stocks_response_skips_numeric_bse_codes() -> None:
         ],
     }
     rows, total = parse_screen_stocks_response(payload, nse_only=True)
-    assert total == 2
-    assert len(rows) == 1
-    assert rows[0].symbol == "RATEGAIN"
+    log.info("  parsed rows: %s", rows)
+    check("total_results", total, 2)
+    check("rows kept", [r.symbol for r in rows], ["RATEGAIN"])
+    log.info("  RATEGAIN mcap_cr=%s cmp=%s", rows[0].mcap_cr, rows[0].cmp)
     assert rows[0].mcap_cr == pytest.approx(8200.0)
     assert rows[0].cmp == pytest.approx(700.5)
 
 
 def test_parse_search_and_company_profile_responses() -> None:
+    log.info("Search response -> metadata, and company profile -> metadata with ISIN/listing")
     search_payload = {
         "data": [
             {
@@ -101,11 +113,14 @@ def test_parse_search_and_company_profile_responses() -> None:
         ]
     }
     meta = parse_search_stocks_response(search_payload, "RATEGAIN")
+    log.info("  search metadata: %s", meta)
     assert meta is not None
-    assert meta.sector == "Information Technology"
-    assert meta.industry == "IT - Software"
-    assert meta.bse_code == "543417"
-    assert parse_search_stocks_response(search_payload, "UNKNOWNCO") is None
+    check("RATEGAIN sector", meta.sector, "Information Technology")
+    check("RATEGAIN industry", meta.industry, "IT - Software")
+    check("RATEGAIN bse_code", meta.bse_code, "543417")
+    check(
+        "unknown ticker in search", parse_search_stocks_response(search_payload, "UNKNOWNCO"), None
+    )
 
     profile_payload = {
         "data": {
@@ -122,12 +137,14 @@ def test_parse_search_and_company_profile_responses() -> None:
         }
     }
     profile_meta = parse_company_profile_response(profile_payload, "AUBANK")
-    assert profile_meta.industry == "Private Sector Bank"
-    assert profile_meta.isin == "INE949L01017"
-    assert profile_meta.listing_date == date(2017, 7, 10)
+    log.info("  profile metadata: %s", profile_meta)
+    check("AUBANK industry", profile_meta.industry, "Private Sector Bank")
+    check("AUBANK isin", profile_meta.isin, "INE949L01017")
+    check("AUBANK listing_date", profile_meta.listing_date, date(2017, 7, 10))
 
 
 def test_parse_price_history_and_liquidity_computation() -> None:
+    log.info("Price history: 65 normal bars + 1 zero-volume bar; liquidity over last 60 days")
     payload = _build_daily_bars(date(2026, 9, 1), count=65, price=200.0, volume=500_000)
     payload["data"].append(
         {
@@ -141,41 +158,44 @@ def test_parse_price_history_and_liquidity_computation() -> None:
         }
     )
     bars = parse_price_history_response(payload)
-    assert len(bars) == 66
+    check("bars parsed", len(bars), 66)
     median_cr, days = compute_tapetide_liquidity(bars, lookback_days=60)
-    assert days == 60
+    log.info(
+        "  median traded value = %.2f Cr over %d days (200 x 500,000 = Rs 10 Cr)", median_cr, days
+    )
+    check("days observed", days, 60)
     assert median_cr == pytest.approx(10.0)
 
 
 def test_stub_and_rest_clients_raise_subscription_error(tmp_path: Path) -> None:
+    log.info("Stub (no fixtures) and REST clients raise TapetideSubscriptionRequiredError")
     stub = StubTapetideClient(fixture_dir=tmp_path)
-    with pytest.raises(TapetideSubscriptionRequiredError):
-        stub.screen_by_mcap(150, 500)
-    with pytest.raises(TapetideSubscriptionRequiredError):
-        stub.get_stock_metadata("RATEGAIN")
-    with pytest.raises(TapetideSubscriptionRequiredError):
-        stub.get_price_history("RATEGAIN")
-    with pytest.raises(TapetideSubscriptionRequiredError):
-        stub.get_identifiers_asof("RATEGAIN", date(2026, 12, 21))
-
     rest = TapetideRESTClient(TapetideConfig(mode="rest"))
-    with pytest.raises(TapetideSubscriptionRequiredError):
-        rest.screen_by_mcap(150, 500)
-    with pytest.raises(TapetideSubscriptionRequiredError):
-        rest.get_stock_metadata("RATEGAIN")
-    with pytest.raises(TapetideSubscriptionRequiredError):
-        rest.get_price_history("RATEGAIN")
-    with pytest.raises(TapetideSubscriptionRequiredError):
-        rest.get_identifiers_asof("RATEGAIN", date(2026, 12, 21))
+    for name, client in [("stub", stub), ("rest", rest)]:
+        calls = [
+            ("screen_by_mcap(150, 500)", lambda c=client: c.screen_by_mcap(150, 500)),
+            ("get_stock_metadata", lambda c=client: c.get_stock_metadata("RATEGAIN")),
+            ("get_price_history", lambda c=client: c.get_price_history("RATEGAIN")),
+            (
+                "get_identifiers_asof",
+                lambda c=client: c.get_identifiers_asof("RATEGAIN", date(2026, 12, 21)),
+            ),
+        ]
+        for label, call in calls:
+            with pytest.raises(TapetideSubscriptionRequiredError) as exc_info:
+                call()
+            log.info("  [OK  ] %s.%-25s raised: %s", name, label, exc_info.value)
 
 
 def test_mcp_client_sse_and_auth_errors(tmp_path: Path) -> None:
+    log.info("MCP client: initialize handshake, SSE tool reply, fixture caching, 401 handling")
     calls: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content.decode("utf-8"))
         method = body["method"]
         calls.append(method)
+        log.debug("  mock server received %s", method)
         if method == "initialize":
             return httpx.Response(
                 200,
@@ -212,10 +232,17 @@ def test_mcp_client_sse_and_auth_errors(tmp_path: Path) -> None:
     mcp = TapetideMCPClient(cfg, token="test-token", client=http_client)
     try:
         meta = mcp.get_stock_metadata("RATEGAIN")
+        log.info("  metadata from MCP: %s", meta)
         assert meta is not None
-        assert meta.industry == "IT - Software"
-        assert calls == ["initialize", "notifications/initialized", "tools/call"]
-        assert (tmp_path / "metadata" / "RATEGAIN.json").exists()
+        check("RATEGAIN industry", meta.industry, "IT - Software")
+        check(
+            "JSON-RPC call order", calls, ["initialize", "notifications/initialized", "tools/call"]
+        )
+        check(
+            "metadata cached to fixture dir",
+            (tmp_path / "metadata" / "RATEGAIN.json").exists(),
+            True,
+        )
     finally:
         http_client.close()
 
@@ -227,13 +254,15 @@ def test_mcp_client_sse_and_auth_errors(tmp_path: Path) -> None:
     )
     bad_mcp = TapetideMCPClient(cfg, token="bad", client=bad_http)
     try:
-        with pytest.raises(TapetideSubscriptionRequiredError):
+        with pytest.raises(TapetideSubscriptionRequiredError) as exc_info:
             bad_mcp.get_stock_metadata("RATEGAIN")
+        log.info("  [OK  ] 401 from server raised: %s", exc_info.value)
     finally:
         bad_http.close()
 
 
 def test_build_universe_with_tapetide_fixtures(tmp_path: Path) -> None:
+    log.info("End-to-end Stage 1 build with source=tapetide from JSON fixtures (AUBANK, CDSL)")
     settings = load_settings("config/settings.yaml")
     fixture_dir = tmp_path / "tapetide"
     (fixture_dir / "metadata").mkdir(parents=True)
@@ -295,6 +324,7 @@ def test_build_universe_with_tapetide_fixtures(tmp_path: Path) -> None:
     bars_payload = _build_daily_bars(date(2026, 9, 1), count=60, price=500.0, volume=200_000)
     (fixture_dir / "prices" / "AUBANK.json").write_text(json.dumps(bars_payload), encoding="utf-8")
     (fixture_dir / "prices" / "CDSL.json").write_text(json.dumps(bars_payload), encoding="utf-8")
+    log.debug("  fixtures written to %s", fixture_dir)
 
     local_dir = tmp_path / "nse_local"
     local_dir.mkdir()
@@ -316,14 +346,16 @@ def test_build_universe_with_tapetide_fixtures(tmp_path: Path) -> None:
         db_path=tmp_path / "test.duckdb",
         tapetide_client=StubTapetideClient(fixture_dir=fixture_dir),
     )
-    assert result.mcap_basis == "TAPETIDE_MCAP"
+    log_gate_result(result.survivors, result.exclusions, result.total_candidates_in_band)
+    check("mcap basis", result.mcap_basis, "TAPETIDE_MCAP")
     by_ticker = {r.ticker: r for r in result.survivors}
-    assert set(by_ticker) == {"AUBANK", "CDSL"}
-    assert by_ticker["AUBANK"].is_bfsi is True
-    assert by_ticker["CDSL"].is_bfsi is False
+    check("survivors", set(by_ticker), {"AUBANK", "CDSL"})
+    check("AUBANK is BFSI (lender)", by_ticker["AUBANK"].is_bfsi, True)
+    check("CDSL is not BFSI (depository)", by_ticker["CDSL"].is_bfsi, False)
 
 
 def test_build_universe_hybrid_falls_back_when_stubbed(tmp_path: Path, monkeypatch) -> None:
+    log.info("source=hybrid with Tapetide stubbed: falls back to NSE and records why")
     settings = load_settings("config/settings.yaml")
     from src.ingestion import universe_builder as ub
 
@@ -352,7 +384,17 @@ def test_build_universe_hybrid_falls_back_when_stubbed(tmp_path: Path, monkeypat
         db_path=tmp_path / "hybrid.duckdb",
         tapetide_client=StubTapetideClient(fixture_dir=tmp_path / "empty_fixtures"),
     )
-    assert result.mcap_basis == "NSE_FULL_MCAP"
-    assert [r.ticker for r in result.survivors] == ["MID150"]
-    assert any("TAPETIDE_STUB_FALLBACK" in note for note in result.provider_notes)
-    assert any("TAPETIDE_NOT_ACTIVE" in w for w in result.validation_warnings)
+    log.info("  provider notes: %s", result.provider_notes)
+    log.info("  validation warnings: %s", result.validation_warnings)
+    check("mcap basis", result.mcap_basis, "NSE_FULL_MCAP")
+    check("survivors", [r.ticker for r in result.survivors], ["MID150"])
+    check(
+        "TAPETIDE_STUB_FALLBACK note",
+        any("TAPETIDE_STUB_FALLBACK" in note for note in result.provider_notes),
+        True,
+    )
+    check(
+        "TAPETIDE_NOT_ACTIVE warning",
+        any("TAPETIDE_NOT_ACTIVE" in w for w in result.validation_warnings),
+        True,
+    )

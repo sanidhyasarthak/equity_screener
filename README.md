@@ -53,3 +53,5 @@ Useful Phase 1 flags:
 uv run ruff check src tests run_quarterly.py
 uv run pytest -v
 ```
+
+To see what each test checks, run `uv run pytest -v --log-cli-level=INFO` (or `DEBUG` for every input row). To add logs to a new test file, start from `tests/test_logging_template.py`.
