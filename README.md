@@ -9,7 +9,7 @@ For planned future phases, modules, schemas, and safeguards, see [ROADMAP.md](RO
 - Builds the quarterly NSE market-cap rank `#150–#500` equity universe across four sources:
   - `hybrid` *(default)*: tries **Tapetide** first for market-cap screening, granular industry/sector metadata, and liquidity; when Tapetide is in `stub` mode (pending subscription), automatically falls back to public NSE archives and records a `TAPETIDE_STUB_FALLBACK` note.
   - `nse`: public NSE archives (`PR` daily full market-cap zip, `EQUITY_L.csv`, Nifty Total Market constituent list, 60-day UDiFF Bhavcopy, and ASM/GSM surveillance feeds).
-  - `tapetide`: uses the Tapetide client (or local JSON fixtures in `data/raw/tapetide/`) overlaid with NSE `EQUITY_L.csv` and ASM/GSM surveillance lists.
+  - `tapetide`: uses the Tapetide client (or local JSON fixtures in `tapetide.fixture_dir`) overlaid with NSE `EQUITY_L.csv` and ASM/GSM surveillance lists.
   - `local`: loads a local snapshot CSV (`universe_input.csv`) or modular AMFI/NSE files.
 - Applies liquidity (`60d` median daily traded value `>= ₹5 Cr`, `>= 40` observed days), `SERIES == 'EQ'`, surveillance (exclude ASM Stage II+ and all GSM), and `< 3`-year IPO watchlist gates.
 - Tags dual-track `is_bfsi` vs Non-BFSI (keeping fee-based capital-market intermediaries Non-BFSI) and assigns value-chain themes.
@@ -28,8 +28,13 @@ tapetide:
   fixture_dir: "data/raw/tapetide"
 ```
 
-- **`stub` (default):** Reads optional offline JSON fixtures (`screen_stocks.json`, `metadata/{TICKER}.json`, `prices/{TICKER}.json`, `identifiers/{TICKER}.json`) from `fixture_dir`, otherwise raises `TapetideSubscriptionRequiredError` (handled gracefully by `--source hybrid`).
-- **`mcp`:** Set `TAPETIDE_TOKEN` and switch `tapetide.mode` to `"mcp"` to use the live Streamable HTTP JSON-RPC client against `https://mcp.tapetide.com/mcp`.
+- **`stub` (default):** Reads optional offline JSON fixtures (`{fixture_dir}/screen_stocks.json`, `{fixture_dir}/metadata/{TICKER}.json`, `{fixture_dir}/prices/{TICKER}.json`, `{fixture_dir}/identifiers/{TICKER}.json`), otherwise raises `TapetideSubscriptionRequiredError` (handled gracefully by `--source hybrid`). Price bars after `--as-of` are dropped.
+- **`mcp`:** Set `TAPETIDE_TOKEN` and switch `tapetide.mode` to `"mcp"` to use the live Streamable HTTP JSON-RPC client against `https://mcp.tapetide.com/mcp`. It:
+  - screens in 25-row pages (larger pages get cut by Tapetide's answer size limit) and stops with an error if a page still comes back truncated;
+  - ranks by position on Tapetide's page, so dropping BSE-only rows leaves the other ranks unchanged;
+  - reads metadata from `get_company_profile` (ISIN, listing date, `basic_industry`);
+  - asks for prices in the `rows` layout with `end_date` set to the as-of date. The mcap ranking has no date argument, so a past `--as-of` run adds a `TAPETIDE_MCAP_NOT_ASOF` note;
+  - saves each answer under `fixture_dir`, with the request stored alongside, and reuses it on the next run with the same request unless `--refresh` is passed.
 - **`rest`:** Placeholder stub for Tapetide Pro+ REST endpoints; wire routes after subscription purchase.
 
 ## Setup & Usage

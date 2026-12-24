@@ -11,6 +11,7 @@ import pytest
 from src.config import TapetideConfig, load_settings
 from src.ingestion.tapetide_client import (
     StubTapetideClient,
+    TapetideError,
     TapetideMCPClient,
     TapetideRESTClient,
     TapetideSubscriptionRequiredError,
@@ -25,6 +26,56 @@ from src.ingestion.universe_builder import build_universe
 from tests.log_helpers import check, log_gate_result
 
 log = logging.getLogger("tests.tapetide_client")
+
+# Trimmed copies of real Tapetide MCP answers (CAPLIPOINT, December 2026).
+REAL_FIXTURES = Path(__file__).parent / "fixtures" / "tapetide"
+
+
+def _load_real(name: str) -> dict:
+    return json.loads((REAL_FIXTURES / name).read_text(encoding="utf-8"))
+
+
+class _FakeTapetideServer:
+    """MockTransport handler that answers MCP tools/call with a per-tool function."""
+
+    def __init__(self, tools: dict) -> None:
+        self.tools = tools
+        self.tool_calls: list[tuple[str, dict]] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        method = body["method"]
+        if method == "initialize":
+            return httpx.Response(
+                200,
+                headers={"mcp-session-id": "sess-1"},
+                json={"jsonrpc": "2.0", "id": body["id"], "result": {}},
+            )
+        if method == "notifications/initialized":
+            return httpx.Response(202)
+        name = body["params"]["name"]
+        args = body["params"]["arguments"]
+        self.tool_calls.append((name, args))
+        log.debug("  fake server: %s %s", name, args)
+        payload = self.tools[name](args)
+        return httpx.Response(
+            200,
+            json={
+                "jsonrpc": "2.0",
+                "id": body["id"],
+                "result": {"content": [{"type": "text", "text": json.dumps(payload)}]},
+            },
+        )
+
+
+def _mcp_client(
+    tmp_path: Path, server: _FakeTapetideServer, *, force_refresh: bool = False
+) -> TapetideMCPClient:
+    cfg = TapetideConfig(mode="mcp", fixture_dir=str(tmp_path), rate_limit_seconds=0.0)
+    http_client = httpx.Client(base_url=cfg.mcp_base_url, transport=httpx.MockTransport(server))
+    return TapetideMCPClient(
+        cfg, token="test-token", client=http_client, force_refresh=force_refresh
+    )
 
 
 def _build_daily_bars(start: date, count: int, price: float = 100.0, volume: int = 1_000_000):
@@ -252,7 +303,9 @@ def test_mcp_client_sse_and_auth_errors(tmp_path: Path) -> None:
     bad_http = httpx.Client(
         base_url=cfg.mcp_base_url, transport=httpx.MockTransport(auth_fail_handler)
     )
-    bad_mcp = TapetideMCPClient(cfg, token="bad", client=bad_http)
+    # A fresh fixture dir, so the answer cached by the first client is not reused.
+    bad_cfg = cfg.model_copy(update={"fixture_dir": str(tmp_path / "bad")})
+    bad_mcp = TapetideMCPClient(bad_cfg, token="bad", client=bad_http)
     try:
         with pytest.raises(TapetideSubscriptionRequiredError) as exc_info:
             bad_mcp.get_stock_metadata("RATEGAIN")
@@ -398,3 +451,332 @@ def test_build_universe_hybrid_falls_back_when_stubbed(tmp_path: Path, monkeypat
         any("TAPETIDE_NOT_ACTIVE" in w for w in result.validation_warnings),
         True,
     )
+
+
+def test_company_profile_reads_real_company_block() -> None:
+    log.info("Real get_company_profile answer nests metadata under data.company")
+    payload = _load_real("profile_CAPLIPOINT.json")
+
+    meta = parse_company_profile_response(payload, "CAPLIPOINT")
+
+    log.info("  parsed: %s", meta)
+    check("isin", meta.isin, "INE475E01026")
+    check("name", meta.name, "Caplin Point Laboratories Ltd")
+    check("sector", meta.sector, "Healthcare")
+    check("industry", meta.industry, "Pharmaceuticals & Biotechnology")
+    check("basic_industry", meta.basic_industry, "Pharmaceuticals")
+    check("bse_code", meta.bse_code, "524742")
+    check("listing_date", meta.listing_date, date(1994, 11, 16))
+
+
+def test_price_history_parses_real_rows_layout() -> None:
+    log.info("Real get_price_history answer with layout=rows (pipe-delimited bars)")
+    payload = _load_real("prices_rows_CAPLIPOINT.json")
+
+    bars = parse_price_history_response(payload)
+
+    log.info("  first=%s last=%s", bars[0], bars[-1])
+    check("bars parsed", len(bars), 70)
+    check("first date", bars[0].trade_date, date(2026, 9, 8))
+    check("last date", bars[-1].trade_date, date(2026, 12, 18))
+    check("last close", bars[-1].close, 2042.2)
+    check("last raw_close", bars[-1].raw_close, 2042.2)
+    check("last volume", bars[-1].volume, 70990)
+    check("last delivery_pct", bars[-1].delivery_pct, 57.18)
+    check("last delivered_qty", bars[-1].delivered_qty, 40592)
+
+
+def test_price_history_rows_layout_empty_cell_is_null() -> None:
+    log.info("An empty cell in a rows-layout bar means 'not available', not zero")
+    payload = {
+        "data": ["2026-12-18|10|11|9|10.5||1000||"],
+        "meta": {
+            "layout": "rows",
+            "columns": "date|open|high|low|close|raw_close|volume|delivery_pct|delivered_qty",
+        },
+    }
+
+    bars = parse_price_history_response(payload)
+
+    check("bars parsed", len(bars), 1)
+    check("raw_close", bars[0].raw_close, None)
+    check("delivery_pct", bars[0].delivery_pct, None)
+    check("delivered_qty", bars[0].delivered_qty, None)
+    check("close", bars[0].close, 10.5)
+
+
+def test_screen_rank_offset_counts_dropped_bse_rows() -> None:
+    log.info("Rank is the row's position on the page, so dropping BSE-only rows leaves no shift")
+    payload = {
+        "results": [
+            {"symbol": "AAA", "columns": {"rs.cr._mar_cap": 300}},
+            {"symbol": "523222", "columns": {"rs.cr._mar_cap": 290}},
+            {"symbol": "BBB", "columns": {"rs.cr._mar_cap": 280}},
+        ]
+    }
+
+    rows, _ = parse_screen_stocks_response(payload, nse_only=True, rank_offset=25)
+
+    check("ranks", [(r.symbol, r.mcap_rank) for r in rows], [("AAA", 26), ("BBB", 28)])
+
+
+def _screen_page(page: int, limit: int, numeric_at: int | None = None) -> dict:
+    offset = (page - 1) * limit
+    results = []
+    for pos in range(1, limit + 1):
+        rank = offset + pos
+        symbol = f"{900000 + rank}" if pos == numeric_at else f"S{rank:03d}"
+        results.append({"symbol": symbol, "columns": {"rs.cr._mar_cap": 10_000 - rank}})
+    return {"total_results": 5000, "page": page, "results": results}
+
+
+def test_mcp_screen_uses_25_row_pages_and_stable_ranks(tmp_path: Path) -> None:
+    log.info("screen_by_mcap asks for 25-row pages; ranks match Tapetide positions across pages")
+    server = _FakeTapetideServer(
+        {
+            "screen_stocks": lambda a: _screen_page(
+                a["page"], a["limit"], numeric_at=3 if a["page"] == 2 else None
+            )
+        }
+    )
+    mcp = _mcp_client(tmp_path, server)
+
+    rows = mcp.screen_by_mcap(20, 55)
+
+    limits = sorted({args["limit"] for _, args in server.tool_calls})
+    pages = [args["page"] for _, args in server.tool_calls]
+    log.info("  pages=%s limits=%s rows=%d", pages, limits, len(rows))
+    check("page size requested", limits, [25])
+    check("pages requested", pages, [1, 2, 3])
+    by_symbol = {r.symbol: r.mcap_rank for r in rows}
+    check("rank of S020", by_symbol["S020"], 20)
+    check("rank of S029 (after a dropped BSE row)", by_symbol["S029"], 29)
+    check("rank of S055", by_symbol["S055"], 55)
+    check("BSE-only rank 28 dropped", 28 in by_symbol.values(), False)
+    check("row count (36 in band minus 1 BSE-only)", len(rows), 35)
+
+
+def test_mcp_screen_raises_on_truncated_page(tmp_path: Path) -> None:
+    log.info("A page Tapetide cut to fit its size limit must not be used silently")
+    truncated = _load_real("screen_truncated_page.json")
+    server = _FakeTapetideServer({"screen_stocks": lambda a: truncated})
+    mcp = _mcp_client(tmp_path, server)
+
+    with pytest.raises(TapetideError, match="truncated") as exc_info:
+        mcp.screen_by_mcap(1, 25)
+
+    log.info("  [OK  ] raised: %s", exc_info.value)
+
+
+def test_mcp_metadata_uses_company_profile(tmp_path: Path) -> None:
+    log.info("MCP metadata comes from get_company_profile, so ISIN/listing/basic_industry arrive")
+    server = _FakeTapetideServer(
+        {"get_company_profile": lambda a: _load_real("profile_CAPLIPOINT.json")}
+    )
+    mcp = _mcp_client(tmp_path, server)
+
+    meta = mcp.get_stock_metadata("CAPLIPOINT")
+
+    check("tool calls", server.tool_calls, [("get_company_profile", {"symbol": "CAPLIPOINT"})])
+    check("isin", meta.isin if meta else None, "INE475E01026")
+    check("basic_industry", meta.basic_industry if meta else None, "Pharmaceuticals")
+
+
+def test_mcp_price_history_sends_end_date_and_rows_layout(tmp_path: Path) -> None:
+    log.info("get_price_history passes end_date (no lookahead) and asks for the rows layout")
+    server = _FakeTapetideServer(
+        {"get_price_history": lambda a: _load_real("prices_rows_CAPLIPOINT.json")}
+    )
+    mcp = _mcp_client(tmp_path, server)
+
+    bars = mcp.get_price_history("CAPLIPOINT", days=120, end_date=date(2026, 12, 18))
+
+    check(
+        "tool call",
+        server.tool_calls,
+        [
+            (
+                "get_price_history",
+                {
+                    "symbol": "CAPLIPOINT",
+                    "days": 120,
+                    "interval": "daily",
+                    "layout": "rows",
+                    "end_date": "2026-12-18",
+                },
+            )
+        ],
+    )
+    check("bars parsed", len(bars), 70)
+
+
+def test_mcp_cache_is_read_back_unless_forced(tmp_path: Path) -> None:
+    log.info("A cached answer for the same request is reused; force_refresh or new args re-fetch")
+    server = _FakeTapetideServer(
+        {"get_price_history": lambda a: _load_real("prices_rows_CAPLIPOINT.json")}
+    )
+    mcp = _mcp_client(tmp_path, server)
+    as_of = date(2026, 12, 18)
+
+    first = mcp.get_price_history("CAPLIPOINT", end_date=as_of)
+    second = mcp.get_price_history("CAPLIPOINT", end_date=as_of)
+    check("calls after repeat request", len(server.tool_calls), 1)
+    check("cached bars equal live bars", second, first)
+
+    mcp.get_price_history("CAPLIPOINT", end_date=date(2026, 12, 17))
+    check("calls after new end_date", len(server.tool_calls), 2)
+
+    forced = _mcp_client(tmp_path, server, force_refresh=True)
+    forced.get_price_history("CAPLIPOINT", end_date=date(2026, 12, 17))
+    check("calls after force_refresh", len(server.tool_calls), 3)
+
+
+def test_stub_price_history_respects_end_date(tmp_path: Path) -> None:
+    log.info("Stub fixtures are cut at end_date too, so --as-of runs see no later bars")
+    (tmp_path / "prices").mkdir()
+    payload = _build_daily_bars(date(2026, 12, 1), count=10)
+    (tmp_path / "prices" / "AAA.json").write_text(json.dumps(payload), encoding="utf-8")
+    stub = StubTapetideClient(fixture_dir=tmp_path)
+
+    bars = stub.get_price_history("AAA", end_date=date(2026, 12, 5))
+
+    check("last bar date", bars[-1].trade_date, date(2026, 12, 5))
+    check("bars kept", len(bars), 5)
+
+
+def test_build_universe_tapetide_uses_basic_industry_and_as_of(tmp_path: Path) -> None:
+    log.info("Builder keeps Tapetide basic_industry and only uses bars up to --as-of")
+    settings = load_settings("config/settings.yaml")
+    fixture_dir = tmp_path / "tapetide"
+    (fixture_dir / "metadata").mkdir(parents=True)
+    (fixture_dir / "prices").mkdir(parents=True)
+    (fixture_dir / "screen_stocks.json").write_text(
+        json.dumps(
+            {
+                "results": [
+                    {
+                        "symbol": "DEPOCO",
+                        "name": "Depo Co Ltd",
+                        "mcap_rank": 200,
+                        "columns": {"rs.cr._mar_cap": 20000},
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    (fixture_dir / "metadata" / "DEPOCO.json").write_text(
+        json.dumps(
+            {
+                "data": {
+                    "company": {
+                        "symbol": "DEPOCO",
+                        "isin": "INE000D01010",
+                        "name": "Depo Co Ltd",
+                        "sector": "Financial Services",
+                        "macro_sector": "Financial Services",
+                        "industry": "Other Financial Services",
+                        "basic_industry": "Depositories, Clearing Houses and Other Intermediaries",
+                        "listing_date": "2010-01-04",
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    as_of = date(2026, 11, 30)
+    quiet = _build_daily_bars(date(2026, 9, 1), count=91, price=100.0, volume=10_000)
+    # Bars after as_of trade 1000x more; using them would lift liquidity above the gate.
+    loud = _build_daily_bars(date(2026, 12, 1), count=60, price=100.0, volume=10_000_000)
+    payload = {"data": quiet["data"] + loud["data"]}
+    (fixture_dir / "prices" / "DEPOCO.json").write_text(json.dumps(payload), encoding="utf-8")
+    local_dir = tmp_path / "nse_local"
+    local_dir.mkdir()
+    (local_dir / "EQUITY_L.csv").write_text(
+        "SYMBOL,NAME OF COMPANY,SERIES,DATE OF LISTING,PAID UP VALUE,MARKET LOT,ISIN NUMBER\n"
+        "DEPOCO,Depo Co Ltd,EQ,04-JAN-2010,10,1,INE000D01010\n",
+        encoding="utf-8",
+    )
+    (local_dir / "asm.csv").write_text("symbol,stage\n", encoding="utf-8")
+    (local_dir / "gsm.csv").write_text("symbol,stage\n", encoding="utf-8")
+
+    result = build_universe(
+        quarter_id="FY27_Q3",
+        settings=settings,
+        source="tapetide",
+        as_of_date=as_of,
+        local_dir=local_dir,
+        db_path=tmp_path / "test.duckdb",
+        tapetide_client=StubTapetideClient(fixture_dir=fixture_dir),
+    )
+
+    log_gate_result(result.survivors, result.exclusions, result.total_candidates_in_band)
+    log.info("  provider notes: %s", result.provider_notes)
+    check("survivors", [r.ticker for r in result.survivors], [])
+    check("excluded tickers", [e.ticker for e in result.exclusions], ["DEPOCO"])
+    reasons = result.exclusions[0].exclusion_reasons
+    check("excluded for liquidity", any("LIQUIDITY" in r for r in reasons), True)
+    check("median traded value (Rs 0.1 Cr)", result.exclusions[0].median_60d_traded_val_cr, 0.1)
+    check(
+        "mcap not as-of note",
+        any("TAPETIDE_MCAP_NOT_ASOF" in n for n in result.provider_notes),
+        True,
+    )
+
+
+def test_tapetide_basic_industry_drives_bfsi_exclusion(tmp_path: Path) -> None:
+    log.info("A depository not on the ticker list is kept out of BFSI by its basic_industry")
+    settings = load_settings("config/settings.yaml")
+    fixture_dir = tmp_path / "tapetide"
+    (fixture_dir / "metadata").mkdir(parents=True)
+    (fixture_dir / "prices").mkdir(parents=True)
+    (fixture_dir / "screen_stocks.json").write_text(
+        json.dumps(
+            {"results": [{"symbol": "DEPOCO", "mcap_rank": 200, "columns": {"rs.cr._mar_cap": 1}}]}
+        ),
+        encoding="utf-8",
+    )
+    (fixture_dir / "metadata" / "DEPOCO.json").write_text(
+        json.dumps(
+            {
+                "data": {
+                    "company": {
+                        "symbol": "DEPOCO",
+                        "isin": "INE000D01010",
+                        "name": "Depo Co Ltd",
+                        "sector": "Financial Services",
+                        "industry": "Other Financial Services",
+                        "basic_industry": "Depositories, Clearing Houses and Other Intermediaries",
+                        "listing_date": "2010-01-04",
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    bars = _build_daily_bars(date(2026, 9, 1), count=91, price=500.0, volume=200_000)
+    (fixture_dir / "prices" / "DEPOCO.json").write_text(json.dumps(bars), encoding="utf-8")
+    local_dir = tmp_path / "nse_local"
+    local_dir.mkdir()
+    (local_dir / "EQUITY_L.csv").write_text(
+        "SYMBOL,NAME OF COMPANY,SERIES,DATE OF LISTING,PAID UP VALUE,MARKET LOT,ISIN NUMBER\n"
+        "DEPOCO,Depo Co Ltd,EQ,04-JAN-2010,10,1,INE000D01010\n",
+        encoding="utf-8",
+    )
+    (local_dir / "asm.csv").write_text("symbol,stage\n", encoding="utf-8")
+    (local_dir / "gsm.csv").write_text("symbol,stage\n", encoding="utf-8")
+
+    result = build_universe(
+        quarter_id="FY27_Q3",
+        settings=settings,
+        source="tapetide",
+        as_of_date=date(2026, 11, 30),
+        local_dir=local_dir,
+        db_path=tmp_path / "test.duckdb",
+        tapetide_client=StubTapetideClient(fixture_dir=fixture_dir),
+    )
+
+    log_gate_result(result.survivors, result.exclusions, result.total_candidates_in_band)
+    check("survivors", [r.ticker for r in result.survivors], ["DEPOCO"])
+    check("DEPOCO sector", result.survivors[0].sector, "Financial Services")
+    check("DEPOCO is not BFSI", result.survivors[0].is_bfsi, False)
