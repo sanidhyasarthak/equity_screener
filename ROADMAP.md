@@ -73,8 +73,10 @@ tests/
 ## Stage 2: Quantitative Data, Accounting Guards & Hard Filter (Phase 2)
 
 - **Data Sources:**
-  - Primary: Commercial Indian fundamental API (CMOTS / Accord / Capitaline) OR structured Screener.in exports paired with direct BSE/NSE XBRL XML parsers for quarterly results, shareholding patterns, and corporate actions.
-  - Note from Phase 1: NSE's `ind_niftytotalmarket_list.csv` only exposes macro `Industry` (e.g., `"Financial Services"`, `"Capital Goods"`). Phase 2 ingestion should populate granular `basic_industry` / sector classifications and fill the remaining 9 `UNKNOWN` names (`3MINDIA`, `TVSHLTD`, `APLLTD`, `GUJENERGY`, `PGHH`, `FINEORG`, `LMW`, `ALIVUS`, `ASTRAZEN`).
+  - **Selected API Provider: Tapetide** (Pro+ REST / MCP). Phase 1 already includes a Tapetide subscription stub (`src/ingestion/tapetide_client.py`) configured via `tapetide.mode` in `config/settings.yaml`.
+  - Relevant Tapetide tools for upcoming phases: `get_financials`, `get_shareholding`, `get_promoter_pledge`, `get_corporate_actions`, `get_lender_metrics`, `get_forecasts`, `list_company_documents`, `read_document`, `get_credit_ratings`, `get_stock_events`.
+  - Secondary / supplemental fallback: direct BSE/NSE XBRL XML parsers for quarterly results, shareholding patterns, and corporate actions (plus NSE `reportASM`/`reportGSM` surveillance and `EQUITY_L.csv` series metadata, which Tapetide does not carry).
+  - Note from Phase 1: NSE's `ind_niftytotalmarket_list.csv` only exposes macro `Industry` (e.g., `"Financial Services"`, `"Capital Goods"`). Once the Tapetide subscription is active, `--source hybrid` / `--source tapetide` will automatically enrich granular `industry` / `sector` classifications and fill the remaining 9 `UNKNOWN` names (`3MINDIA`, `TVSHLTD`, `APLLTD`, `GUJENERGY`, `PGHH`, `FINEORG`, `LMW`, `ALIVUS`, `ASTRAZEN`).
 - **Accounting Edge-Case Fixes (`accounting_guards.py`):**
   - **Standalone vs. Consolidated:** Use Consolidated if subsidiaries exist and `Consol_Rev > 0` else Standalone. Never mix Standalone and Consolidated in TTM calculations. Compute `|Consol_Debt - Standalone_Debt|` and `|Consol_Cash - Standalone_Cash|`; if divergence exceeds `15.0%`, attach `SUBSIDIARY_DIVERGENCE` flag for Stage 3.
   - **Demergers & Restructurings:** Parse trailing 36-month NSE/BSE corporate actions for demerger, scheme of arrangement, or amalgamation. Flagged tickers bypass multi-year CAGR/ROCE filters and route to a side-queue screened only on post-restatement TTM run-rates and balance-sheet health.

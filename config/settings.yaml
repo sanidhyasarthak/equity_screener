@@ -4,6 +4,15 @@ project:
   raw_dir: "data/raw"
   processed_dir: "data/processed"
 
+tapetide:
+  mode: "stub"
+  mcp_base_url: "https://mcp.tapetide.com"
+  rest_base_url: "https://api.tapetide.com"
+  token_env: "TAPETIDE_TOKEN"
+  fixture_dir: "data/raw/tapetide"
+  timeout_seconds: 20.0
+  rate_limit_seconds: 1.0
+
 universe:
   mcap_rank_min: 150
   mcap_rank_max: 500

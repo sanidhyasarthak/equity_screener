@@ -1,5 +1,3 @@
-"""Stage 1: NSE #150-#500 universe builder with liquidity, ASM/GSM, IPO & BFSI gates."""
-
 from __future__ import annotations
 
 import csv
@@ -23,6 +21,12 @@ from src.ingestion.nse_client import (
     parse_float,
     parse_nifty500_csv,
     parse_surveillance_csv,
+)
+from src.ingestion.tapetide_client import (
+    TapetideClient,
+    TapetideSubscriptionRequiredError,
+    compute_tapetide_liquidity,
+    create_tapetide_client,
 )
 
 _ROMAN_TOKEN_RE = re.compile(r"\b([IVXLCDM]+)\b")
@@ -110,6 +114,8 @@ class UniverseBuildResult(BaseModel):
     total_candidates_in_band: int
     survivors: list[UniverseSnapshotRow]
     exclusions: list[UniverseExclusionRow]
+    provider_notes: list[str] = Field(default_factory=list)
+    validation_warnings: list[str] = Field(default_factory=list)
 
     def summary_dict(self) -> dict[str, Any]:
         reason_counts: Counter[str] = Counter()
@@ -133,11 +139,12 @@ class UniverseBuildResult(BaseModel):
             "exclusions_total": len(self.exclusions),
             "ipo_watchlist_count": ipo_watchlist_count,
             "exclusion_reason_counts": dict(reason_counts),
+            "provider_notes": self.provider_notes,
+            "validation_warnings": self.validation_warnings,
         }
 
 
 def parse_surveillance_stage(raw: Any) -> int | None:
-    """Parse NSE ASM/GSM stage strings (digits or Roman numerals IV, III, II, I)."""
     if raw is None:
         return None
     if isinstance(raw, bool):
@@ -162,7 +169,6 @@ def parse_surveillance_stage(raw: Any) -> int | None:
 
 
 def parse_nse_date(raw: Any) -> date | None:
-    """Parse NSE dates like '15-NOV-2019', '2019-11-15', '15/11/2019', or datetime."""
     if raw is None:
         return None
     if isinstance(raw, datetime):
@@ -181,7 +187,6 @@ def parse_nse_date(raw: Any) -> date | None:
 
 
 def compute_mcap_ranks(records: list[RawEquityRecord]) -> list[RawEquityRecord]:
-    """Ensure every record has an integer mcap_rank, preserving pre-assigned AMFI ranks."""
     if not records:
         return []
     if all(r.mcap_rank is not None for r in records):
@@ -202,7 +207,6 @@ def compute_mcap_ranks(records: list[RawEquityRecord]) -> list[RawEquityRecord]:
 
 
 def _keyword_in_text(keyword: str, text: str) -> bool:
-    """Match a keyword on alphanumeric word boundaries to prevent substring collisions."""
     kw = keyword.strip().lower()
     if not kw or not text:
         return False
@@ -218,7 +222,6 @@ def classify_bfsi(
     ticker: str = "",
     company_name: str = "",
 ) -> bool:
-    """Tag lenders & insurers as BFSI; keep fee-based capital-market firms Non-BFSI."""
     ticker_u = ticker.strip().upper()
     if ticker_u:
         if ticker_u in {t.strip().upper() for t in cfg.bfsi_exclude_tickers}:
@@ -250,7 +253,6 @@ def assign_value_chain_theme(
     company_name: str = "",
     is_bfsi: bool | None = None,
 ) -> str:
-    """Map sector/industry text to a value-chain theme using word-boundary matching."""
     ticker_u = ticker.strip().upper()
     if ticker_u and ticker_u in {t.strip().upper() for t in cfg.bfsi_exclude_tickers}:
         return "CAPITAL_MARKETS"
@@ -280,7 +282,6 @@ def apply_universe_gates(
     as_of_date: date,
     portfolio_tickers: set[str] | None = None,
 ) -> tuple[list[UniverseSnapshotRow], list[UniverseExclusionRow], int]:
-    """Apply Stage 1 rank, series, liquidity, surveillance, and IPO gates."""
     portfolio_set = {t.strip().upper() for t in (portfolio_tickers or set()) if t.strip()}
     ranked = compute_mcap_ranks(records)
 
@@ -456,7 +457,6 @@ def _load_local_bhavcopy_liquidity(
 def load_raw_records_from_local(
     local_dir: Path, cfg: UniverseConfig
 ) -> tuple[list[RawEquityRecord], str]:
-    """Load raw universe inputs from a local directory."""
     unified_csv = local_dir / "universe_input.csv"
     if unified_csv.exists():
         return _load_universe_input_csv(unified_csv), "LOCAL_UNIVERSE_CSV"
@@ -546,18 +546,310 @@ def _merge_raw_records(
     return records
 
 
+def validate_universe_snapshot(
+    result: UniverseBuildResult,
+    cfg: UniverseConfig,
+) -> list[str]:
+    warnings: list[str] = []
+
+    survivor_tickers = [r.ticker for r in result.survivors]
+    exclusion_tickers = [e.ticker for e in result.exclusions]
+
+    dup_survivors = sorted({t for t in survivor_tickers if survivor_tickers.count(t) > 1})
+    if dup_survivors:
+        warnings.append(f"DUPLICATE_SURVIVORS: {','.join(dup_survivors)}")
+
+    dup_exclusions = sorted({t for t in exclusion_tickers if exclusion_tickers.count(t) > 1})
+    if dup_exclusions:
+        warnings.append(f"DUPLICATE_EXCLUSIONS: {','.join(dup_exclusions)}")
+
+    overlap = sorted(set(survivor_tickers) & set(exclusion_tickers))
+    if overlap:
+        warnings.append(f"SURVIVOR_EXCLUSION_OVERLAP: {','.join(overlap)}")
+
+    out_of_band = [
+        r.ticker
+        for r in result.survivors
+        if not r.in_portfolio and not (cfg.mcap_rank_min <= r.mcap_rank <= cfg.mcap_rank_max)
+    ]
+    if out_of_band:
+        warnings.append(f"OUT_OF_BAND_SURVIVORS: {','.join(out_of_band)}")
+
+    if result.survivors:
+        unknown_count = sum(1 for r in result.survivors if r.sector.upper() == "UNKNOWN")
+        if unknown_count / len(result.survivors) > 0.10:
+            warnings.append(
+                f"HIGH_UNKNOWN_SECTOR_SHARE: {unknown_count}/{len(result.survivors)}"
+            )
+        bfsi_count = sum(1 for r in result.survivors if r.is_bfsi)
+        if len(result.survivors) > 50 and bfsi_count == 0:
+            warnings.append("ZERO_BFSI_SURVIVORS: verify industry classification feed")
+
+    for note in result.provider_notes:
+        if "TAPETIDE_STUB_FALLBACK" in note:
+            warnings.append("TAPETIDE_NOT_ACTIVE: built with NSE public archive fallback")
+            break
+
+    return warnings
+
+
+def export_universe_csvs(
+    result: UniverseBuildResult,
+    export_dir: Path | str,
+) -> dict[str, Path]:
+    target_dir = Path(export_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    survivor_fields = [
+        "quarter_id",
+        "ticker",
+        "isin",
+        "mcap_rank",
+        "sector",
+        "value_chain_theme",
+        "is_bfsi",
+        "is_demerger_queue",
+        "in_portfolio",
+    ]
+    exclusion_fields = [
+        "quarter_id",
+        "ticker",
+        "isin",
+        "mcap_rank",
+        "sector",
+        "series",
+        "listing_date",
+        "median_60d_traded_val_cr",
+        "trading_days_observed",
+        "asm_stage",
+        "gsm_stage",
+        "exclusion_reasons",
+        "routed_to_ipo_watchlist",
+    ]
+
+    def _write_rows(path: Path, fieldnames: list[str], rows: list[dict[str, Any]]) -> Path:
+        with path.open("w", encoding="utf-8", newline="") as fh:
+            writer = csv.DictWriter(fh, fieldnames=fieldnames)
+            writer.writeheader()
+            for row in rows:
+                writer.writerow(row)
+        return path
+
+    survivor_dicts = [r.model_dump(mode="json") for r in result.survivors]
+    non_bfsi_dicts = [r for r in survivor_dicts if not r["is_bfsi"]]
+    bfsi_dicts = [r for r in survivor_dicts if r["is_bfsi"]]
+
+    exclusion_dicts = []
+    ipo_dicts = []
+    for exc in result.exclusions:
+        data = exc.model_dump(mode="json")
+        data["exclusion_reasons"] = ",".join(exc.exclusion_reasons)
+        exclusion_dicts.append(data)
+        if exc.routed_to_ipo_watchlist:
+            ipo_dicts.append(data)
+
+    return {
+        "survivors": _write_rows(
+            target_dir / "universe_survivors.csv", survivor_fields, survivor_dicts
+        ),
+        "non_bfsi": _write_rows(
+            target_dir / "universe_non_bfsi.csv", survivor_fields, non_bfsi_dicts
+        ),
+        "bfsi": _write_rows(target_dir / "universe_bfsi.csv", survivor_fields, bfsi_dicts),
+        "exclusions": _write_rows(
+            target_dir / "universe_exclusions.csv", exclusion_fields, exclusion_dicts
+        ),
+        "ipo_watchlist": _write_rows(
+            target_dir / "ipo_watchlist.csv", exclusion_fields, ipo_dicts
+        ),
+    }
+
+
+def _load_nse_overlays(
+    raw_dir: Path,
+    local_dir: Path | None,
+    *,
+    force_refresh: bool,
+) -> tuple[dict[str, dict[str, str]], dict[str, str], dict[str, str]]:
+    if local_dir is not None and (local_dir / "EQUITY_L.csv").exists():
+        eq_master = parse_equity_master_csv(
+            (local_dir / "EQUITY_L.csv").read_text(encoding="utf-8-sig")
+        )
+        asm_map = (
+            parse_surveillance_csv(local_dir / "asm.csv")
+            if (local_dir / "asm.csv").exists()
+            else {}
+        )
+        gsm_map = (
+            parse_surveillance_csv(local_dir / "gsm.csv")
+            if (local_dir / "gsm.csv").exists()
+            else {}
+        )
+        return eq_master, asm_map, gsm_map
+
+    with NSEClient() as client:
+        eq_master = client.fetch_equity_master(raw_dir, force_refresh=force_refresh)
+        asm_map, gsm_map = client.fetch_surveillance_lists(
+            raw_dir, local_dir=local_dir, force_refresh=force_refresh
+        )
+    return eq_master, asm_map, gsm_map
+
+
+def _build_records_from_tapetide(
+    tapetide_client: TapetideClient,
+    cfg: UniverseConfig,
+    raw_dir: Path,
+    local_dir: Path | None,
+    *,
+    force_refresh: bool,
+) -> tuple[list[RawEquityRecord], str, list[str]]:
+    screener_rows = tapetide_client.screen_by_mcap(cfg.mcap_rank_min, cfg.mcap_rank_max)
+    eq_master, asm_map, gsm_map = _load_nse_overlays(
+        raw_dir, local_dir, force_refresh=force_refresh
+    )
+    notes: list[str] = [f"TAPETIDE_PRIMARY: mode={tapetide_client.mode}"]
+    records: list[RawEquityRecord] = []
+
+    for row in screener_rows:
+        ticker = row.symbol.strip().upper()
+        master = eq_master.get(ticker, {})
+        meta = None
+        try:
+            meta = tapetide_client.get_stock_metadata(ticker)
+        except TapetideSubscriptionRequiredError:
+            raise
+        except Exception as exc:
+            notes.append(f"TAPETIDE_METADATA_MISS:{ticker}:{exc}")
+
+        liq_val: float | None = None
+        liq_days = 0
+        try:
+            bars = tapetide_client.get_price_history(
+                ticker,
+                days=cfg.liquidity_lookback_trading_days * 2,
+                interval="daily",
+            )
+            liq_val, liq_days = compute_tapetide_liquidity(
+                bars, lookback_days=cfg.liquidity_lookback_trading_days
+            )
+        except TapetideSubscriptionRequiredError:
+            raise
+        except Exception as exc:
+            notes.append(f"TAPETIDE_LIQUIDITY_MISS:{ticker}:{exc}")
+
+        sector = (
+            (meta.macro_sector or meta.sector) if meta else ""
+        )
+        industry = meta.industry if meta else ""
+        listing_dt = (meta.listing_date if meta and meta.listing_date else None) or parse_nse_date(
+            master.get("listing_date")
+        )
+        isin = (meta.isin if meta and meta.isin else "") or master.get("isin", "")
+        company_name = (meta.name if meta and meta.name else "") or row.name or master.get(
+            "company_name", ""
+        )
+        records.append(
+            RawEquityRecord(
+                ticker=ticker,
+                isin=isin.upper(),
+                company_name=company_name,
+                series=(master.get("series") or "EQ").strip().upper(),
+                sector=sector,
+                industry=industry,
+                basic_industry=industry,
+                mcap_cr=row.mcap_cr,
+                mcap_rank=row.mcap_rank,
+                listing_date=listing_dt,
+                median_60d_traded_val_cr=liq_val,
+                trading_days_observed=liq_days,
+                asm_stage=parse_surveillance_stage(asm_map.get(ticker)),
+                gsm_stage=parse_surveillance_stage(gsm_map.get(ticker)),
+            )
+        )
+    return records, "TAPETIDE_MCAP", notes
+
+
+def _enrich_records_with_tapetide(
+    records: list[RawEquityRecord],
+    tapetide_client: TapetideClient,
+    cfg: UniverseConfig,
+) -> int:
+    enriched = 0
+    for idx, rec in enumerate(records):
+        rank = rec.mcap_rank
+        if rank is None or not (cfg.mcap_rank_min <= rank <= cfg.mcap_rank_max):
+            continue
+        needs_meta = (
+            not rec.sector
+            or rec.sector.upper() == "UNKNOWN"
+            or (rec.sector.strip().lower() == "financial services" and not rec.basic_industry)
+        )
+        if not needs_meta:
+            continue
+        try:
+            meta = tapetide_client.get_stock_metadata(rec.ticker)
+        except TapetideSubscriptionRequiredError:
+            break
+        except Exception:
+            continue
+        if meta is None:
+            continue
+        records[idx] = rec.model_copy(
+            update={
+                "sector": meta.macro_sector or meta.sector or rec.sector,
+                "industry": meta.industry or rec.industry,
+                "basic_industry": meta.industry or rec.basic_industry,
+                "isin": meta.isin or rec.isin,
+                "company_name": meta.name or rec.company_name,
+            }
+        )
+        enriched += 1
+    return enriched
+
+
+def _fetch_nse_records(
+    raw_dir: Path,
+    local_dir: Path | None,
+    effective_date: date,
+    cfg: UniverseConfig,
+    *,
+    force_refresh: bool,
+) -> tuple[list[RawEquityRecord], str]:
+    with NSEClient() as client:
+        mcap_rows, mcap_basis = client.fetch_mcap_rankings(
+            raw_dir,
+            as_of_date=effective_date,
+            amfi_path=(local_dir / "amfi_mcap.xlsx") if local_dir else None,
+            force_refresh=force_refresh,
+        )
+        eq_master = client.fetch_equity_master(raw_dir, force_refresh=force_refresh)
+        nifty_meta = client.fetch_nifty500_constituents(raw_dir, force_refresh=force_refresh)
+        liq_map = client.fetch_bhavcopy_liquidity(
+            effective_date,
+            cfg.liquidity_lookback_trading_days,
+            raw_dir,
+            required_series=cfg.required_series,
+        )
+        asm_map, gsm_map = client.fetch_surveillance_lists(
+            raw_dir, local_dir=local_dir, force_refresh=force_refresh
+        )
+    return _merge_raw_records(mcap_rows, eq_master, nifty_meta, liq_map, asm_map, gsm_map), (
+        mcap_basis
+    )
+
+
 def build_universe(
     quarter_id: str,
     settings: PipelineSettings,
     *,
-    source: str = "nse",
+    source: str = "hybrid",
     as_of_date: date | None = None,
     local_dir: Path | None = None,
     db_path: Path | None = None,
     portfolio_tickers: set[str] | None = None,
     force_refresh: bool = False,
+    tapetide_client: TapetideClient | None = None,
 ) -> UniverseBuildResult:
-    """Build Stage 1 universe snapshot and persist results in DuckDB."""
     effective_date = as_of_date or date.today()
     raw_dir = Path(settings.project.raw_dir)
     target_db = db_path or Path(settings.project.db_path)
@@ -566,32 +858,64 @@ def build_universe(
         if portfolio_tickers is not None
         else set(settings.universe.portfolio_holdings)
     )
+    provider_notes: list[str] = []
 
     if source == "local":
         input_dir = local_dir or (raw_dir / "universe")
         records, mcap_basis = load_raw_records_from_local(input_dir, settings.universe)
     elif source == "nse":
-        with NSEClient() as client:
-            mcap_rows, mcap_basis = client.fetch_mcap_rankings(
+        records, mcap_basis = _fetch_nse_records(
+            raw_dir, local_dir, effective_date, settings.universe, force_refresh=force_refresh
+        )
+    elif source == "tapetide":
+        owns_client = tapetide_client is None
+        client = tapetide_client or create_tapetide_client(settings.tapetide)
+        try:
+            records, mcap_basis, provider_notes = _build_records_from_tapetide(
+                client,
+                settings.universe,
                 raw_dir,
-                as_of_date=effective_date,
-                amfi_path=(local_dir / "amfi_mcap.xlsx") if local_dir else None,
+                local_dir,
                 force_refresh=force_refresh,
             )
-            eq_master = client.fetch_equity_master(raw_dir, force_refresh=force_refresh)
-            nifty_meta = client.fetch_nifty500_constituents(raw_dir, force_refresh=force_refresh)
-            liq_map = client.fetch_bhavcopy_liquidity(
-                effective_date,
-                settings.universe.liquidity_lookback_trading_days,
-                raw_dir,
-                required_series=settings.universe.required_series,
-            )
-            asm_map, gsm_map = client.fetch_surveillance_lists(
-                raw_dir, local_dir=local_dir, force_refresh=force_refresh
-            )
-        records = _merge_raw_records(mcap_rows, eq_master, nifty_meta, liq_map, asm_map, gsm_map)
+        finally:
+            if owns_client:
+                client.close()
+    elif source == "hybrid":
+        owns_client = tapetide_client is None
+        client = tapetide_client or create_tapetide_client(settings.tapetide)
+        try:
+            try:
+                records, mcap_basis, provider_notes = _build_records_from_tapetide(
+                    client,
+                    settings.universe,
+                    raw_dir,
+                    local_dir,
+                    force_refresh=force_refresh,
+                )
+            except TapetideSubscriptionRequiredError as exc:
+                provider_notes.append(
+                    "TAPETIDE_STUB_FALLBACK: using NSE public archives until subscription is active"
+                )
+                provider_notes.append(f"TAPETIDE_DETAIL: {exc}")
+                records, mcap_basis = _fetch_nse_records(
+                    raw_dir,
+                    local_dir,
+                    effective_date,
+                    settings.universe,
+                    force_refresh=force_refresh,
+                )
+                records = compute_mcap_ranks(records)
+                enriched = _enrich_records_with_tapetide(records, client, settings.universe)
+                if enriched:
+                    provider_notes.append(f"TAPETIDE_ENRICHED_TICKERS: {enriched}")
+        finally:
+            if owns_client:
+                client.close()
     else:
-        raise ValueError(f"Unsupported source: {source!r} (expected 'nse' or 'local')")
+        raise ValueError(
+            f"Unsupported source: {source!r} (expected 'hybrid', 'nse', 'tapetide', or 'local')"
+        )
 
     survivors, exclusions, in_band_count = apply_universe_gates(
         records=records,
@@ -609,7 +933,9 @@ def build_universe(
         total_candidates_in_band=in_band_count,
         survivors=survivors,
         exclusions=exclusions,
+        provider_notes=provider_notes,
     )
+    result.validation_warnings = validate_universe_snapshot(result, settings.universe)
 
     conn = get_connection(target_db)
     try:

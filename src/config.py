@@ -1,8 +1,7 @@
-"""Pydantic configuration loader for config/settings.yaml."""
-
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from pydantic import BaseModel, Field, model_validator
@@ -13,6 +12,16 @@ class ProjectConfig(BaseModel):
     db_path: str = "data/pipeline.duckdb"
     raw_dir: str = "data/raw"
     processed_dir: str = "data/processed"
+
+
+class TapetideConfig(BaseModel):
+    mode: Literal["stub", "mcp", "rest"] = "stub"
+    mcp_base_url: str = "https://mcp.tapetide.com"
+    rest_base_url: str = "https://api.tapetide.com"
+    token_env: str = "TAPETIDE_TOKEN"
+    fixture_dir: str = "data/raw/tapetide"
+    timeout_seconds: float = Field(default=20.0, gt=0)
+    rate_limit_seconds: float = Field(default=1.0, ge=0.0)
 
 
 class UniverseConfig(BaseModel):
@@ -45,11 +54,11 @@ class UniverseConfig(BaseModel):
 
 class PipelineSettings(BaseModel):
     project: ProjectConfig = Field(default_factory=ProjectConfig)
+    tapetide: TapetideConfig = Field(default_factory=TapetideConfig)
     universe: UniverseConfig = Field(default_factory=UniverseConfig)
 
 
 def load_settings(path: Path | str = "config/settings.yaml") -> PipelineSettings:
-    """Load and validate pipeline settings from a YAML file."""
     settings_path = Path(path)
     raw = yaml.safe_load(settings_path.read_text(encoding="utf-8")) or {}
     return PipelineSettings.model_validate(raw)

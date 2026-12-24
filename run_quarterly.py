@@ -1,8 +1,7 @@
-"""CLI runner for the NSE Mid/Smallcap Equity Screener (Phase 1 Universe Builder)."""
-
 from __future__ import annotations
 
 import argparse
+import csv
 from datetime import date
 from pathlib import Path
 
@@ -10,13 +9,46 @@ from rich.console import Console
 from rich.table import Table
 
 from src.config import load_settings
-from src.db import get_connection, load_universe_snapshot
-from src.ingestion.universe_builder import UniverseBuildResult, build_universe
+from src.db import (
+    diff_universe_snapshots,
+    get_connection,
+    load_ipo_watchlist,
+    load_universe_snapshot,
+)
+from src.ingestion.universe_builder import (
+    UniverseBuildResult,
+    build_universe,
+    export_universe_csvs,
+)
 
 console = Console()
 
 
-def _render_universe_summary(result: UniverseBuildResult, db_path: Path) -> None:
+def _load_portfolio_file(path: Path) -> set[str]:
+    tickers: set[str] = set()
+    if path.suffix.lower() == ".csv":
+        with path.open(encoding="utf-8-sig", newline="") as fh:
+            reader = csv.DictReader(fh)
+            for row in reader:
+                norm = {str(k).strip().lower(): (v or "").strip() for k, v in row.items() if k}
+                ticker = norm.get("ticker") or norm.get("symbol") or ""
+                if ticker:
+                    tickers.add(ticker.upper())
+    else:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            cleaned = line.strip().upper()
+            if cleaned:
+                tickers.add(cleaned)
+    return tickers
+
+
+def _render_universe_summary(
+    result: UniverseBuildResult,
+    db_path: Path,
+    *,
+    show_ipo_watchlist: bool = False,
+    diff_from: str | None = None,
+) -> None:
     summary = result.summary_dict()
 
     stats = Table(title=f"Stage 1 Universe Summary — {result.quarter_id}")
@@ -35,6 +67,20 @@ def _render_universe_summary(result: UniverseBuildResult, db_path: Path) -> None
     stats.add_row("  Routed to IPO Watchlist", str(summary["ipo_watchlist_count"]))
     console.print(stats)
 
+    if summary["provider_notes"]:
+        notes_table = Table(title="Provider Notes")
+        notes_table.add_column("Note", style="cyan")
+        for note in summary["provider_notes"]:
+            notes_table.add_row(note)
+        console.print(notes_table)
+
+    if summary["validation_warnings"]:
+        warn_table = Table(title="Validation Warnings")
+        warn_table.add_column("Warning", style="yellow")
+        for warning in summary["validation_warnings"]:
+            warn_table.add_row(warning)
+        console.print(warn_table)
+
     reason_counts = summary["exclusion_reason_counts"]
     if reason_counts:
         exc_table = Table(title="Exclusion Breakdown")
@@ -47,6 +93,10 @@ def _render_universe_summary(result: UniverseBuildResult, db_path: Path) -> None
     conn = get_connection(db_path)
     try:
         persisted = load_universe_snapshot(conn, result.quarter_id)
+        ipo_rows = load_ipo_watchlist(conn, result.quarter_id) if show_ipo_watchlist else []
+        diff_data = (
+            diff_universe_snapshots(conn, diff_from, result.quarter_id) if diff_from else None
+        )
     finally:
         conn.close()
 
@@ -70,6 +120,48 @@ def _render_universe_summary(result: UniverseBuildResult, db_path: Path) -> None
         )
     console.print(sample)
 
+    if show_ipo_watchlist:
+        ipo_table = Table(title=f"IPO Watchlist (top 20 of {len(ipo_rows)} recent listings)")
+        ipo_table.add_column("Rank", justify="right")
+        ipo_table.add_column("Ticker", style="magenta")
+        ipo_table.add_column("Listing Date")
+        ipo_table.add_column("Sector")
+        ipo_table.add_column("60d Med Val (Cr)", justify="right")
+        for row in ipo_rows[:20]:
+            liq = row["median_60d_traded_val_cr"]
+            ipo_table.add_row(
+                str(row["mcap_rank"]),
+                row["ticker"],
+                str(row["listing_date"] or ""),
+                row["sector"],
+                f"{liq:.2f}" if liq is not None else "-",
+            )
+        console.print(ipo_table)
+
+    if diff_data is not None:
+        prev_q = diff_data["prev_quarter_id"]
+        curr_q = diff_data["curr_quarter_id"]
+        diff_table = Table(title=f"Snapshot Diff ({prev_q} -> {curr_q})")
+        diff_table.add_column("Metric", style="bold")
+        diff_table.add_column("Value", justify="right")
+        diff_table.add_row("Previous Total", str(diff_data["prev_total"]))
+        diff_table.add_row("Current Total", str(diff_data["curr_total"]))
+        diff_table.add_row("Retained", str(diff_data["retained_count"]))
+        diff_table.add_row("Added", str(len(diff_data["added"])))
+        diff_table.add_row("Removed", str(len(diff_data["removed"])))
+        console.print(diff_table)
+
+        if diff_data["added"]:
+            console.print(
+                f"Added ({len(diff_data['added'])}): "
+                + ", ".join(r["ticker"] for r in diff_data["added"][:20])
+            )
+        if diff_data["removed"]:
+            console.print(
+                f"Removed ({len(diff_data['removed'])}): "
+                + ", ".join(r["ticker"] for r in diff_data["removed"][:20])
+            )
+
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
@@ -88,9 +180,9 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--source",
-        choices=["nse", "local"],
-        default="nse",
-        help="Data source for Stage 1 universe build.",
+        choices=["hybrid", "nse", "tapetide", "local"],
+        default="hybrid",
+        help="Data source for Stage 1 universe build (default: hybrid).",
     )
     parser.add_argument(
         "--as-of",
@@ -103,6 +195,29 @@ def parse_args() -> argparse.Namespace:
         dest="local_dir",
         default=None,
         help="Directory containing local CSV/XLSX universe files (or local asm.csv/gsm.csv).",
+    )
+    parser.add_argument(
+        "--portfolio-file",
+        dest="portfolio_file",
+        default=None,
+        help="Optional CSV or newline-separated ticker file of existing holdings.",
+    )
+    parser.add_argument(
+        "--export-dir",
+        dest="export_dir",
+        default=None,
+        help="Optional directory to write CSV exports (survivors, splits, exclusions, IPOs).",
+    )
+    parser.add_argument(
+        "--show-ipo-watchlist",
+        action="store_true",
+        help="Display top 20 recent-IPO watchlist entries.",
+    )
+    parser.add_argument(
+        "--diff-from",
+        dest="diff_from",
+        default=None,
+        help="Compare persisted snapshot against a prior quarter_id.",
     )
     parser.add_argument(
         "--config",
@@ -129,6 +244,12 @@ def main() -> None:
     local_dir = Path(args.local_dir) if args.local_dir else None
     db_path = Path(args.db) if args.db else Path(settings.project.db_path)
 
+    portfolio_tickers = {
+        t.strip().upper() for t in settings.universe.portfolio_holdings if t.strip()
+    }
+    if args.portfolio_file:
+        portfolio_tickers |= _load_portfolio_file(Path(args.portfolio_file))
+
     if args.stage == "universe":
         result = build_universe(
             quarter_id=args.quarter,
@@ -137,9 +258,19 @@ def main() -> None:
             as_of_date=as_of,
             local_dir=local_dir,
             db_path=db_path,
+            portfolio_tickers=portfolio_tickers,
             force_refresh=args.refresh,
         )
-        _render_universe_summary(result, db_path)
+        if args.export_dir:
+            exported = export_universe_csvs(result, Path(args.export_dir))
+            for label, path in exported.items():
+                console.print(f"Exported {label}: {path}")
+        _render_universe_summary(
+            result,
+            db_path,
+            show_ipo_watchlist=args.show_ipo_watchlist,
+            diff_from=args.diff_from,
+        )
 
 
 if __name__ == "__main__":

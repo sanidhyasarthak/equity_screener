@@ -1,5 +1,3 @@
-"""Unit tests for Stage 1 DuckDB schema, NSE parsers, and universe gating."""
-
 from __future__ import annotations
 
 import io
@@ -12,8 +10,10 @@ import pytest
 
 from src.config import load_settings
 from src.db import (
+    diff_universe_snapshots,
     get_connection,
     init_schema,
+    load_ipo_watchlist,
     load_universe_exclusions,
     load_universe_snapshot,
     save_universe_result,
@@ -32,9 +32,11 @@ from src.ingestion.universe_builder import (
     apply_universe_gates,
     assign_value_chain_theme,
     classify_bfsi,
+    export_universe_csvs,
     load_raw_records_from_local,
     parse_nse_date,
     parse_surveillance_stage,
+    validate_universe_snapshot,
 )
 
 
@@ -369,3 +371,77 @@ def test_load_local_universe_csv(tmp_path: Path, settings) -> None:
     assert basis == "LOCAL_UNIVERSE_CSV"
     assert len(records) == 2
     assert records[1].asm_stage == 2
+
+
+def test_validation_ipo_watchlist_diff_and_csv_export(tmp_path: Path, settings) -> None:
+    db_path = tmp_path / "phase1.duckdb"
+    as_of = date(2026, 12, 21)
+
+    q1_records = [
+        _make_record(ticker="KEEP", mcap_rank=160),
+        _make_record(ticker="EXIT", mcap_rank=170),
+        _make_record(ticker="NEWIPO", mcap_rank=180, listing_date=date(2025, 6, 1)),
+    ]
+    q1_surv, q1_exc, q1_band = apply_universe_gates(q1_records, settings.universe, "FY27_Q2", as_of)
+    q1_res = UniverseBuildResult(
+        quarter_id="FY27_Q2",
+        as_of_date=as_of,
+        source="local",
+        mcap_basis="LOCAL_UNIVERSE_CSV",
+        total_candidates_in_band=q1_band,
+        survivors=q1_surv,
+        exclusions=q1_exc,
+    )
+
+    q2_records = [
+        _make_record(ticker="KEEP", mcap_rank=155),
+        _make_record(ticker="ENTER", mcap_rank=165, sector="Financial Services",
+                     industry="Private Sector Bank"),
+        _make_record(ticker="NEWIPO", mcap_rank=180, listing_date=date(2025, 6, 1)),
+    ]
+    q2_surv, q2_exc, q2_band = apply_universe_gates(q2_records, settings.universe, "FY27_Q3", as_of)
+    q2_res = UniverseBuildResult(
+        quarter_id="FY27_Q3",
+        as_of_date=as_of,
+        source="local",
+        mcap_basis="LOCAL_UNIVERSE_CSV",
+        total_candidates_in_band=q2_band,
+        survivors=q2_surv,
+        exclusions=q2_exc,
+    )
+    assert validate_universe_snapshot(q2_res, settings.universe) == []
+
+    bad_res = q2_res.model_copy(
+        update={
+            "survivors": [q2_surv[0], q2_surv[0]],
+            "exclusions": q2_exc,
+        }
+    )
+    bad_warnings = validate_universe_snapshot(bad_res, settings.universe)
+    assert any("DUPLICATE_SURVIVORS" in w for w in bad_warnings)
+
+    conn = get_connection(db_path)
+    try:
+        save_universe_result(conn, q1_res)
+        save_universe_result(conn, q2_res)
+
+        ipo_rows = load_ipo_watchlist(conn, "FY27_Q3")
+        assert [r["ticker"] for r in ipo_rows] == ["NEWIPO"]
+
+        diff = diff_universe_snapshots(conn, "FY27_Q2", "FY27_Q3")
+        assert diff["retained_count"] == 1
+        assert [r["ticker"] for r in diff["added"]] == ["ENTER"]
+        assert [r["ticker"] for r in diff["removed"]] == ["EXIT"]
+        assert diff["rank_movers"] == [
+            {"ticker": "KEEP", "prev_rank": 160, "curr_rank": 155, "rank_change": 5}
+        ]
+    finally:
+        conn.close()
+
+    exports = export_universe_csvs(q2_res, tmp_path / "exports")
+    assert set(exports) == {"survivors", "non_bfsi", "bfsi", "exclusions", "ipo_watchlist"}
+    for path in exports.values():
+        assert path.exists()
+    assert "ENTER" in exports["bfsi"].read_text(encoding="utf-8")
+    assert "KEEP" in exports["non_bfsi"].read_text(encoding="utf-8")
+    assert "NEWIPO" in exports["ipo_watchlist"].read_text(encoding="utf-8")

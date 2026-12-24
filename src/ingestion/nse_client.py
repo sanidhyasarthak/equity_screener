@@ -1,5 +1,3 @@
-"""HTTP client and parsers for public NSE and AMFI universe data."""
-
 from __future__ import annotations
 
 import csv
@@ -44,7 +42,7 @@ DEFAULT_HEADERS = {
 
 
 class NSEClientError(RuntimeError):
-    """Raised when an NSE/AMFI fetch fails after retries."""
+    pass
 
 
 def _normalize_row(row: dict[str, Any]) -> dict[str, str]:
@@ -72,7 +70,6 @@ _DIGIT_STAGE_RE = re.compile(r"\b(\d+)\b")
 
 
 def _stage_rank(raw: Any) -> int:
-    """Return numeric surveillance stage rank for comparing ASM/GSM entries."""
     if raw is None:
         return -1
     text = str(raw).strip().upper()
@@ -112,7 +109,6 @@ def parse_float(value: Any) -> float | None:
 
 
 def parse_equity_master_csv(text: str) -> dict[str, dict[str, str]]:
-    """Parse NSE EQUITY_L.csv into {ticker: metadata}."""
     reader = csv.DictReader(io.StringIO(text.lstrip("\ufeff")))
     out: dict[str, dict[str, str]] = {}
     for raw in reader:
@@ -130,7 +126,6 @@ def parse_equity_master_csv(text: str) -> dict[str, dict[str, str]]:
 
 
 def parse_nifty500_csv(text: str) -> dict[str, dict[str, str]]:
-    """Parse Nifty Indices ind_nifty500list.csv into {ticker: metadata}."""
     reader = csv.DictReader(io.StringIO(text.lstrip("\ufeff")))
     out: dict[str, dict[str, str]] = {}
     for raw in reader:
@@ -148,7 +143,6 @@ def parse_nifty500_csv(text: str) -> dict[str, dict[str, str]]:
 
 
 def parse_bhavcopy_csv(text: str, required_series: str = "EQ") -> dict[str, float]:
-    """Parse UDiFF or legacy NSE bhavcopy CSV into {ticker: traded_val_cr}."""
     reader = csv.DictReader(io.StringIO(text.lstrip("\ufeff")))
     traded_values: dict[str, float] = {}
     target_series = required_series.upper()
@@ -168,7 +162,6 @@ def parse_bhavcopy_csv(text: str, required_series: str = "EQ") -> dict[str, floa
 
 
 def parse_bhavcopy_zip(data: bytes, required_series: str = "EQ") -> dict[str, float]:
-    """Extract CSV from a bhavcopy zip archive and parse EQ traded values."""
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         csv_names = [n for n in zf.namelist() if n.lower().endswith(".csv")]
         if not csv_names:
@@ -178,7 +171,6 @@ def parse_bhavcopy_zip(data: bytes, required_series: str = "EQ") -> dict[str, fl
 
 
 def parse_pr_mcap_zip(data: bytes) -> list[dict[str, Any]]:
-    """Extract mcap*.csv from NSE PR*.zip and return full market-cap records in Cr."""
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         mcap_names = [
             n for n in zf.namelist() if n.lower().startswith("mcap") and n.lower().endswith(".csv")
@@ -245,7 +237,6 @@ def _find_amfi_header_row(rows: list[tuple[Any, ...]]) -> tuple[int, dict[str, i
 
 
 def parse_amfi_file(path: Path) -> list[dict[str, Any]]:
-    """Parse an AMFI semi-annual market-cap Excel (.xlsx) or CSV file."""
     suffix = path.suffix.lower()
     if suffix == ".csv":
         with path.open(encoding="utf-8-sig", newline="") as fh:
@@ -293,7 +284,6 @@ def parse_amfi_file(path: Path) -> list[dict[str, Any]]:
 
 
 def parse_surveillance_csv(path: Path) -> dict[str, str]:
-    """Parse a local ASM or GSM CSV into {ticker: stage_text}."""
     out: dict[str, str] = {}
     with path.open(encoding="utf-8-sig", newline="") as fh:
         reader = csv.DictReader(fh)
@@ -316,7 +306,6 @@ def parse_surveillance_csv(path: Path) -> dict[str, str]:
 
 
 class NSEClient:
-    """Resilient client for public NSE archives, APIs, and AMFI files."""
 
     def __init__(
         self,
@@ -395,7 +384,6 @@ class NSEClient:
     def fetch_equity_master(
         self, cache_dir: Path, *, force_refresh: bool = False
     ) -> dict[str, dict[str, str]]:
-        """Download/cache EQUITY_L.csv and parse ticker metadata."""
         cache_path = cache_dir / "universe" / "EQUITY_L.csv"
         if cache_path.exists() and not force_refresh:
             text = cache_path.read_text(encoding="utf-8-sig")
@@ -411,7 +399,6 @@ class NSEClient:
     def fetch_nifty500_constituents(
         self, cache_dir: Path, *, force_refresh: bool = False
     ) -> dict[str, dict[str, str]]:
-        """Download/cache Nifty Total Market (750) list with fallback to Nifty 500."""
         cache_path = cache_dir / "universe" / "ind_niftytotalmarket_list.csv"
         if cache_path.exists() and not force_refresh:
             return parse_nifty500_csv(cache_path.read_text(encoding="utf-8-sig"))
@@ -443,7 +430,6 @@ class NSEClient:
         amfi_path: Path | None = None,
         force_refresh: bool = False,
     ) -> tuple[list[dict[str, Any]], str]:
-        """Return (mcap_records, mcap_basis) from AMFI file if present or NSE PR mcap archive."""
         candidate_amfi: list[Path] = []
         if amfi_path is not None:
             candidate_amfi.append(amfi_path)
@@ -490,7 +476,6 @@ class NSEClient:
         *,
         required_series: str = "EQ",
     ) -> dict[str, tuple[float, int]]:
-        """Collect up to lookback_days trading days of bhavcopy and return median value in Cr."""
         bhav_dir = cache_dir / "bhavcopy"
         bhav_dir.mkdir(parents=True, exist_ok=True)
 
@@ -546,7 +531,6 @@ class NSEClient:
         local_dir: Path | None = None,
         force_refresh: bool = False,
     ) -> tuple[dict[str, str], dict[str, str]]:
-        """Fetch raw ASM and GSM stage maps {ticker: raw_stage_str}."""
         surv_dir = local_dir or (cache_dir / "surveillance")
         asm_csv = surv_dir / "asm.csv"
         gsm_csv = surv_dir / "gsm.csv"
