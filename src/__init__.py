@@ -1,1 +1,1 @@
-"""NSE Mid/Smallcap Quant + Local LLM Screening Pipeline."""
+"""NSE Mid/Smallcap Equity Screener — Phase 1 Universe Builder."""

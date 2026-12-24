@@ -1,4 +1,4 @@
-"""Master CLI orchestrator for the NSE Mid/Smallcap Screening Pipeline."""
+"""CLI runner for the NSE Mid/Smallcap Equity Screener (Phase 1 Universe Builder)."""
 
 from __future__ import annotations
 
@@ -73,7 +73,7 @@ def _render_universe_summary(result: UniverseBuildResult, db_path: Path) -> None
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="NSE Mid/Smallcap Quant + Local LLM Screening Pipeline"
+        description="NSE Mid/Smallcap Equity Screener — Phase 1 Universe Builder"
     )
     parser.add_argument(
         "--stage",

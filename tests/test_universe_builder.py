@@ -309,11 +309,9 @@ def test_duckdb_schema_and_idempotent_persistence(tmp_path: Path, settings) -> N
         }
         assert {
             "universe_snapshots",
-            "quant_metrics",
-            "llm_evaluations",
             "universe_exclusions",
             "pipeline_runs",
-        }.issubset(tables)
+        } == tables
 
         snapshot_cols = [
             row[0] for row in conn.execute("DESCRIBE universe_snapshots").fetchall()

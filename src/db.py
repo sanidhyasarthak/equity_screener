@@ -1,4 +1,4 @@
-"""DuckDB schema management and persistence helpers."""
+"""DuckDB schema management and persistence helpers for Phase 1 universe builds."""
 
 from __future__ import annotations
 
@@ -24,35 +24,6 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         is_bfsi BOOLEAN,
         is_demerger_queue BOOLEAN,
         in_portfolio BOOLEAN,
-        PRIMARY KEY (quarter_id, ticker)
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS quant_metrics (
-        quarter_id VARCHAR,
-        ticker VARCHAR,
-        basis VARCHAR,
-        fully_diluted_mcap DOUBLE,
-        pending_dilution_pct DOUBLE,
-        subsidiary_divergence_flag BOOLEAN,
-        cwip_to_gross_block DOUBLE,
-        disqualified BOOLEAN,
-        disqualify_reason VARCHAR,
-        blended_rank_score DOUBLE,
-        quant_rank INTEGER,
-        PRIMARY KEY (quarter_id, ticker)
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS llm_evaluations (
-        quarter_id VARCHAR,
-        ticker VARCHAR,
-        anon_id VARCHAR,
-        pass1_rubric_json JSON,
-        verified_quotes_pct DOUBLE,
-        tournament_elo DOUBLE,
-        final_rank INTEGER,
-        top_3_bear_risks JSON,
         PRIMARY KEY (quarter_id, ticker)
     )
     """,

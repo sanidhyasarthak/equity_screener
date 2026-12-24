@@ -1,4 +1,0 @@
-Stage 3 Prompt Placeholder (Phase 4)
-Pass 3: Management Guidance vs Delivery Audit across last 4 Concall Transcripts
-Input prefix: Reused KV-cached Verified Fact JSON + Anonymized Dossier (COMPANY_X)
-Output: Strict Pydantic JSON with verbatim_quote and doc_ref per claim.

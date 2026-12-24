@@ -1,1 +1,1 @@
-"""Stage 1 & 2 data ingestion modules."""
+"""Phase 1 universe data ingestion modules."""

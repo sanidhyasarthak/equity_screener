@@ -1,4 +1,0 @@
-Stage 3 Prompt Placeholder (Phase 4)
-Pass 4: Bear Case / Kill-Switch Forensic Risks
-Input prefix: Reused KV-cached Verified Fact JSON + Anonymized Dossier (COMPANY_X)
-Output: Strict Pydantic JSON listing Top 3 Bear-Case / Forensic Risks with verbatim quotes.

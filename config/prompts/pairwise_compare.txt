@@ -1,4 +1,0 @@
-Stage 3 Prompt Placeholder (Phase 4)
-Swiss-System Pairwise Comparison (run twice: A vs B and B vs A)
-Dimensions: Moat durability, execution credibility, downside risk.
-Output: Strict Pydantic JSON selecting winner, confidence, and verified evidence.
