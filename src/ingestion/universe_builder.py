@@ -39,7 +39,9 @@ _ROMAN_VALUES: dict[str, int] = {
     "D": 500,
     "M": 1000,
 }
-_VALID_ROMAN_RE = re.compile(r"^M{0,3}(CM|CD|D?C{0,3})(XC|XL|L?X{0,3})(IX|IV|V?I{0,3})$")
+_VALID_ROMAN_RE = re.compile(
+    r"^M{0,3}(CM|CD|D?C{0,3})(XC|XL|L?X{0,3})(IX|IV|V?I{0,3})$"
+)
 _DIGIT_STAGE_RE = re.compile(r"\b(\d+)\b")
 
 
@@ -255,7 +257,9 @@ def assign_value_chain_theme(
     if ticker_u and ticker_u in {t.strip().upper() for t in cfg.bfsi_exclude_tickers}:
         return "CAPITAL_MARKETS"
 
-    sector_haystack = " ".join(part for part in (sector, industry, basic_industry) if part).lower()
+    sector_haystack = " ".join(
+        part for part in (sector, industry, basic_industry) if part
+    ).lower()
     for theme, keywords in cfg.value_chain_themes.items():
         if any(_keyword_in_text(kw, sector_haystack) for kw in keywords):
             return theme
@@ -445,7 +449,8 @@ def _load_local_bhavcopy_liquidity(
         for ticker, val_cr in day_map.items():
             daily_vals[ticker].append(val_cr)
     return {
-        ticker: (float(statistics.median(vals)), len(vals)) for ticker, vals in daily_vals.items()
+        ticker: (float(statistics.median(vals)), len(vals))
+        for ticker, vals in daily_vals.items()
     }
 
 
@@ -480,10 +485,14 @@ def load_raw_records_from_local(
     if (local_dir / "bhavcopy").is_dir():
         liq_map = _load_local_bhavcopy_liquidity(local_dir / "bhavcopy", cfg.required_series)
     asm_map = (
-        parse_surveillance_csv(local_dir / "asm.csv") if (local_dir / "asm.csv").exists() else {}
+        parse_surveillance_csv(local_dir / "asm.csv")
+        if (local_dir / "asm.csv").exists()
+        else {}
     )
     gsm_map = (
-        parse_surveillance_csv(local_dir / "gsm.csv") if (local_dir / "gsm.csv").exists() else {}
+        parse_surveillance_csv(local_dir / "gsm.csv")
+        if (local_dir / "gsm.csv").exists()
+        else {}
     )
 
     records = _merge_raw_records(mcap_rows, eq_master, nifty_meta, liq_map, asm_map, gsm_map)
@@ -569,7 +578,9 @@ def validate_universe_snapshot(
     if result.survivors:
         unknown_count = sum(1 for r in result.survivors if r.sector.upper() == "UNKNOWN")
         if unknown_count / len(result.survivors) > 0.10:
-            warnings.append(f"HIGH_UNKNOWN_SECTOR_SHARE: {unknown_count}/{len(result.survivors)}")
+            warnings.append(
+                f"HIGH_UNKNOWN_SECTOR_SHARE: {unknown_count}/{len(result.survivors)}"
+            )
         bfsi_count = sum(1 for r in result.survivors if r.is_bfsi)
         if len(result.survivors) > 50 and bfsi_count == 0:
             warnings.append("ZERO_BFSI_SURVIVORS: verify industry classification feed")
@@ -648,7 +659,9 @@ def export_universe_csvs(
         "exclusions": _write_rows(
             target_dir / "universe_exclusions.csv", exclusion_fields, exclusion_dicts
         ),
-        "ipo_watchlist": _write_rows(target_dir / "ipo_watchlist.csv", exclusion_fields, ipo_dicts),
+        "ipo_watchlist": _write_rows(
+            target_dir / "ipo_watchlist.csv", exclusion_fields, ipo_dicts
+        ),
     }
 
 
@@ -688,7 +701,6 @@ def _build_records_from_tapetide(
     raw_dir: Path,
     local_dir: Path | None,
     *,
-    as_of_date: date,
     force_refresh: bool,
 ) -> tuple[list[RawEquityRecord], str, list[str]]:
     screener_rows = tapetide_client.screen_by_mcap(cfg.mcap_rank_min, cfg.mcap_rank_max)
@@ -696,9 +708,6 @@ def _build_records_from_tapetide(
         raw_dir, local_dir, force_refresh=force_refresh
     )
     notes: list[str] = [f"TAPETIDE_PRIMARY: mode={tapetide_client.mode}"]
-    if as_of_date < date.today():
-        # screen_stocks takes no date, so a historical run still ranks by today's mcap.
-        notes.append(f"TAPETIDE_MCAP_NOT_ASOF: mcap ranks are current, not {as_of_date}")
     records: list[RawEquityRecord] = []
 
     for row in screener_rows:
@@ -718,7 +727,6 @@ def _build_records_from_tapetide(
             bars = tapetide_client.get_price_history(
                 ticker,
                 days=cfg.liquidity_lookback_trading_days * 2,
-                end_date=as_of_date,
                 interval="daily",
             )
             liq_val, liq_days = compute_tapetide_liquidity(
@@ -729,14 +737,16 @@ def _build_records_from_tapetide(
         except Exception as exc:
             notes.append(f"TAPETIDE_LIQUIDITY_MISS:{ticker}:{exc}")
 
-        sector = (meta.macro_sector or meta.sector) if meta else ""
+        sector = (
+            (meta.macro_sector or meta.sector) if meta else ""
+        )
         industry = meta.industry if meta else ""
         listing_dt = (meta.listing_date if meta and meta.listing_date else None) or parse_nse_date(
             master.get("listing_date")
         )
         isin = (meta.isin if meta and meta.isin else "") or master.get("isin", "")
-        company_name = (
-            (meta.name if meta and meta.name else "") or row.name or master.get("company_name", "")
+        company_name = (meta.name if meta and meta.name else "") or row.name or master.get(
+            "company_name", ""
         )
         records.append(
             RawEquityRecord(
@@ -746,7 +756,7 @@ def _build_records_from_tapetide(
                 series=(master.get("series") or "EQ").strip().upper(),
                 sector=sector,
                 industry=industry,
-                basic_industry=(meta.basic_industry if meta else "") or industry,
+                basic_industry=industry,
                 mcap_cr=row.mcap_cr,
                 mcap_rank=row.mcap_rank,
                 listing_date=listing_dt,
@@ -788,7 +798,7 @@ def _enrich_records_with_tapetide(
             update={
                 "sector": meta.macro_sector or meta.sector or rec.sector,
                 "industry": meta.industry or rec.industry,
-                "basic_industry": meta.basic_industry or meta.industry or rec.basic_industry,
+                "basic_industry": meta.industry or rec.basic_industry,
                 "isin": meta.isin or rec.isin,
                 "company_name": meta.name or rec.company_name,
             }
@@ -859,16 +869,13 @@ def build_universe(
         )
     elif source == "tapetide":
         owns_client = tapetide_client is None
-        client = tapetide_client or create_tapetide_client(
-            settings.tapetide, force_refresh=force_refresh
-        )
+        client = tapetide_client or create_tapetide_client(settings.tapetide)
         try:
             records, mcap_basis, provider_notes = _build_records_from_tapetide(
                 client,
                 settings.universe,
                 raw_dir,
                 local_dir,
-                as_of_date=effective_date,
                 force_refresh=force_refresh,
             )
         finally:
@@ -876,9 +883,7 @@ def build_universe(
                 client.close()
     elif source == "hybrid":
         owns_client = tapetide_client is None
-        client = tapetide_client or create_tapetide_client(
-            settings.tapetide, force_refresh=force_refresh
-        )
+        client = tapetide_client or create_tapetide_client(settings.tapetide)
         try:
             try:
                 records, mcap_basis, provider_notes = _build_records_from_tapetide(
@@ -886,7 +891,6 @@ def build_universe(
                     settings.universe,
                     raw_dir,
                     local_dir,
-                    as_of_date=effective_date,
                     force_refresh=force_refresh,
                 )
             except TapetideSubscriptionRequiredError as exc:
