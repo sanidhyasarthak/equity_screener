@@ -16,6 +16,9 @@ from src.config import TapetideConfig
 
 MCP_PROTOCOL_VERSION = "2025-06-18"
 _NUMERIC_SYMBOL_RE = re.compile(r"^\d+$")
+# screen_stocks clamps limit to 50, then cuts a 50-row page to ~34 rows to fit its ~25 KB
+# answer limit; 25-row pages arrive whole.
+SCREEN_PAGE_SIZE = 25
 
 
 class TapetideError(RuntimeError):
@@ -43,6 +46,7 @@ class TapetideStockMetadata(BaseModel):
     name: str = ""
     sector: str = ""
     industry: str = ""
+    basic_industry: str = ""
     macro_sector: str = ""
     is_active: bool = True
     stock_type: str = "EQUITY"
@@ -102,15 +106,16 @@ def parse_screen_stocks_response(
     payload: dict[str, Any],
     *,
     nse_only: bool = True,
+    rank_offset: int | None = None,
 ) -> tuple[list[TapetideScreenerRow], int]:
+    """With rank_offset, mcap_rank is rank_offset plus the row's 1-based position in the raw
+    page, counted before BSE-only rows are dropped, so ranks stay aligned across pages."""
     raw_rows = payload.get("results") or []
     total = _to_int(
-        payload.get("total_results")
-        or (payload.get("meta") or {}).get("total")
-        or len(raw_rows)
+        payload.get("total_results") or (payload.get("meta") or {}).get("total") or len(raw_rows)
     )
     rows: list[TapetideScreenerRow] = []
-    for item in raw_rows:
+    for position, item in enumerate(raw_rows, start=1):
         if not isinstance(item, dict):
             continue
         symbol = str(item.get("symbol") or "").strip().upper()
@@ -126,6 +131,12 @@ def parse_screen_stocks_response(
         if cmp_val is None:
             cmp_val = _to_float(item.get("cmp"))
         comp_id_raw = item.get("company_id")
+        if rank_offset is not None:
+            mcap_rank: int | None = rank_offset + position
+        elif item.get("mcap_rank"):
+            mcap_rank = _to_int(item.get("mcap_rank"))
+        else:
+            mcap_rank = None
         rows.append(
             TapetideScreenerRow(
                 company_id=_to_int(comp_id_raw) if comp_id_raw is not None else None,
@@ -133,7 +144,7 @@ def parse_screen_stocks_response(
                 symbol=symbol,
                 mcap_cr=mcap_cr,
                 cmp=cmp_val,
-                mcap_rank=_to_int(item.get("mcap_rank")) if item.get("mcap_rank") else None,
+                mcap_rank=mcap_rank,
             )
         )
     return rows, total
@@ -174,8 +185,12 @@ def parse_company_profile_response(
     payload: dict[str, Any],
     ticker: str,
 ) -> TapetideStockMetadata:
-    data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
-    profile = data.get("profile") if isinstance(data.get("profile"), dict) else data
+    raw_data = payload.get("data")
+    data: dict[str, Any] = raw_data if isinstance(raw_data, dict) else payload
+    # Live get_company_profile answers nest metadata under "company"; "profile" is the
+    # older fixture shape.
+    nested = data.get("company") or data.get("profile")
+    profile: dict[str, Any] = nested if isinstance(nested, dict) else data
     sym = str(profile.get("symbol") or data.get("symbol") or ticker).strip().upper()
     nse_sym = str(profile.get("nse_symbol") or data.get("nse_symbol") or sym).strip().upper()
     return TapetideStockMetadata(
@@ -186,22 +201,48 @@ def parse_company_profile_response(
         name=str(profile.get("name") or data.get("name") or "").strip(),
         sector=str(profile.get("sector") or data.get("sector") or "").strip(),
         industry=str(profile.get("industry") or data.get("industry") or "").strip(),
+        basic_industry=str(
+            profile.get("basic_industry") or data.get("basic_industry") or ""
+        ).strip(),
         macro_sector=str(profile.get("macro_sector") or data.get("macro_sector") or "").strip(),
         is_active=bool(profile.get("is_active", data.get("is_active", True))),
-        stock_type=str(
-            profile.get("stock_type") or data.get("stock_type") or "EQUITY"
-        ).strip().upper(),
+        stock_type=str(profile.get("stock_type") or data.get("stock_type") or "EQUITY")
+        .strip()
+        .upper(),
         listing_date=_to_date(profile.get("listing_date") or data.get("listing_date")),
     )
+
+
+def parse_stock_metadata_payload(
+    payload: dict[str, Any],
+    ticker: str,
+) -> TapetideStockMetadata | None:
+    if isinstance(payload.get("data"), list):
+        return parse_search_stocks_response(payload, ticker)
+    return parse_company_profile_response(payload, ticker)
+
+
+def _rows_layout_columns(payload: dict[str, Any]) -> list[str] | None:
+    meta = payload.get("meta")
+    if not isinstance(meta, dict) or meta.get("layout") != "rows":
+        return None
+    return str(meta.get("columns") or "").split("|")
 
 
 def parse_price_history_response(payload: dict[str, Any]) -> list[TapetidePriceBar]:
     rows = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(rows, list):
         return []
+    columns = _rows_layout_columns(payload)
     bars: list[TapetidePriceBar] = []
-    for item in rows:
-        if not isinstance(item, dict):
+    for raw in rows:
+        if isinstance(raw, str) and columns:
+            # An empty cell means "not available", so it must become None, not 0.
+            cells = [cell if cell != "" else None for cell in raw.split("|")]
+            item: dict[str, Any] = dict(zip(columns, cells, strict=False))
+        elif isinstance(raw, dict):
+            item = raw
+        else:
             continue
         trade_dt = _to_date(item.get("date"))
         if trade_dt is None:
@@ -267,7 +308,7 @@ class TapetideClient(Protocol):
         self,
         min_rank: int,
         max_rank: int,
-        page_size: int = 50,
+        page_size: int = SCREEN_PAGE_SIZE,
     ) -> list[TapetideScreenerRow]: ...
 
     def get_stock_metadata(self, ticker: str) -> TapetideStockMetadata | None: ...
@@ -277,6 +318,7 @@ class TapetideClient(Protocol):
         ticker: str,
         days: int = 120,
         interval: str = "daily",
+        end_date: date | None = None,
     ) -> list[TapetidePriceBar]: ...
 
     def get_identifiers_asof(
@@ -289,7 +331,6 @@ class TapetideClient(Protocol):
 
 
 class StubTapetideClient:
-
     mode = "stub"
 
     def __init__(self, fixture_dir: Path | str = "data/raw/tapetide") -> None:
@@ -311,7 +352,7 @@ class StubTapetideClient:
         self,
         min_rank: int,
         max_rank: int,
-        page_size: int = 50,
+        page_size: int = SCREEN_PAGE_SIZE,
     ) -> list[TapetideScreenerRow]:
         path = self.fixture_dir / "screen_stocks.json"
         payload = self._load_json(path, "screen_stocks")
@@ -329,20 +370,22 @@ class StubTapetideClient:
         symbol = ticker.strip().upper()
         path = self.fixture_dir / "metadata" / f"{symbol}.json"
         payload = self._load_json(path, f"get_stock_metadata({symbol})")
-        if isinstance(payload.get("data"), list):
-            return parse_search_stocks_response(payload, symbol)
-        return parse_company_profile_response(payload, symbol)
+        return parse_stock_metadata_payload(payload, symbol)
 
     def get_price_history(
         self,
         ticker: str,
         days: int = 120,
         interval: str = "daily",
+        end_date: date | None = None,
     ) -> list[TapetidePriceBar]:
         symbol = ticker.strip().upper()
         path = self.fixture_dir / "prices" / f"{symbol}.json"
         payload = self._load_json(path, f"get_price_history({symbol})")
-        return parse_price_history_response(payload)
+        bars = parse_price_history_response(payload)
+        if end_date is None:
+            return bars
+        return [bar for bar in bars if bar.trade_date <= end_date]
 
     def get_identifiers_asof(
         self,
@@ -354,14 +397,13 @@ class StubTapetideClient:
         payload = self._load_json(path, f"get_identifiers_asof({symbol})")
         if isinstance(payload.get("data"), dict):
             return {str(k): str(v) for k, v in payload["data"].items() if v is not None}
-        return {str(k): str(v) for k, v in payload.items() if v is not None}
+        return {str(k): str(v) for k, v in payload.items() if v is not None and k != "_request"}
 
     def close(self) -> None:
         return None
 
 
 class TapetideMCPClient:
-
     mode = "mcp"
 
     def __init__(
@@ -370,8 +412,10 @@ class TapetideMCPClient:
         *,
         token: str | None = None,
         client: httpx.Client | None = None,
+        force_refresh: bool = False,
     ) -> None:
         self._config = config
+        self._force_refresh = force_refresh
         self._token = token if token is not None else os.environ.get(config.token_env, "")
         self._fixture_dir = Path(config.fixture_dir)
         self._owns_client = client is None
@@ -509,11 +553,26 @@ class TapetideMCPClient:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(payload), encoding="utf-8")
 
+    def _cached_tool_call(self, name: str, arguments: dict[str, Any], path: Path) -> dict[str, Any]:
+        """Reuse the answer saved at path when it was made for the same tool and arguments.
+
+        The request is stored inside the cached file so a fixture saved for one end_date or
+        as-of date is never served for another. force_refresh always calls the server.
+        """
+        request = {"tool": name, "arguments": arguments}
+        if not self._force_refresh and path.exists():
+            cached = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(cached, dict) and cached.get("_request") == request:
+                return cached
+        payload = self.call_tool(name, arguments)
+        self._write_cache(path, {**payload, "_request": request})
+        return payload
+
     def screen_by_mcap(
         self,
         min_rank: int,
         max_rank: int,
-        page_size: int = 50,
+        page_size: int = SCREEN_PAGE_SIZE,
     ) -> list[TapetideScreenerRow]:
         collected: list[TapetideScreenerRow] = []
         start_page = max(1, ((min_rank - 1) // page_size) + 1)
@@ -529,12 +588,18 @@ class TapetideMCPClient:
                     "page": page,
                 },
             )
-            page_rows, _ = parse_screen_stocks_response(payload, nse_only=True)
+            if payload.get("_truncated"):
+                raise TapetideError(
+                    f"Tapetide screen_stocks page {page} (limit {page_size}) was truncated: "
+                    f"{payload.get('_truncation_note') or 'rows missing'}"
+                )
             offset = (page - 1) * page_size
-            for idx, row in enumerate(page_rows, start=1):
-                rank = offset + idx
-                if min_rank <= rank <= max_rank:
-                    collected.append(row.model_copy(update={"mcap_rank": rank}))
+            page_rows, _ = parse_screen_stocks_response(payload, nse_only=True, rank_offset=offset)
+            collected.extend(
+                row
+                for row in page_rows
+                if row.mcap_rank is not None and min_rank <= row.mcap_rank <= max_rank
+            )
         self._write_cache(
             self._fixture_dir / "screen_stocks.json",
             {
@@ -545,23 +610,37 @@ class TapetideMCPClient:
         return collected
 
     def get_stock_metadata(self, ticker: str) -> TapetideStockMetadata | None:
+        # get_company_profile, unlike search_stocks, returns isin, listing_date and
+        # basic_industry.
         symbol = ticker.strip().upper()
-        payload = self.call_tool("search_stocks", {"query": symbol})
-        self._write_cache(self._fixture_dir / "metadata" / f"{symbol}.json", payload)
-        return parse_search_stocks_response(payload, symbol)
+        payload = self._cached_tool_call(
+            "get_company_profile",
+            {"symbol": symbol},
+            self._fixture_dir / "metadata" / f"{symbol}.json",
+        )
+        return parse_stock_metadata_payload(payload, symbol)
 
     def get_price_history(
         self,
         ticker: str,
         days: int = 120,
         interval: str = "daily",
+        end_date: date | None = None,
     ) -> list[TapetidePriceBar]:
         symbol = ticker.strip().upper()
-        payload = self.call_tool(
+        # An explicit end_date keeps --as-of runs free of later bars and keys the cache by day.
+        window_end = end_date or date.today()
+        payload = self._cached_tool_call(
             "get_price_history",
-            {"symbol": symbol, "days": days, "interval": interval},
+            {
+                "symbol": symbol,
+                "days": days,
+                "interval": interval,
+                "layout": "rows",
+                "end_date": window_end.isoformat(),
+            },
+            self._fixture_dir / "prices" / f"{symbol}.json",
         )
-        self._write_cache(self._fixture_dir / "prices" / f"{symbol}.json", payload)
         return parse_price_history_response(payload)
 
     def get_identifiers_asof(
@@ -570,11 +649,12 @@ class TapetideMCPClient:
         as_of_date: date,
     ) -> dict[str, str] | None:
         symbol = ticker.strip().upper()
-        payload = self.call_tool(
+        payload = self._cached_tool_call(
             "get_identifiers_asof",
             {"symbol": symbol, "date": as_of_date.isoformat()},
+            self._fixture_dir / "identifiers" / f"{symbol}.json",
         )
-        self._write_cache(self._fixture_dir / "identifiers" / f"{symbol}.json", payload)
+        payload = {k: v for k, v in payload.items() if k != "_request"}
         data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
         return {str(k): str(v) for k, v in data.items() if v is not None}
 
@@ -584,7 +664,6 @@ class TapetideMCPClient:
 
 
 class TapetideRESTClient:
-
     mode = "rest"
 
     def __init__(self, config: TapetideConfig) -> None:
@@ -600,7 +679,7 @@ class TapetideRESTClient:
         self,
         min_rank: int,
         max_rank: int,
-        page_size: int = 50,
+        page_size: int = SCREEN_PAGE_SIZE,
     ) -> list[TapetideScreenerRow]:
         raise self._raise_stub("screen_by_mcap")
 
@@ -612,6 +691,7 @@ class TapetideRESTClient:
         ticker: str,
         days: int = 120,
         interval: str = "daily",
+        end_date: date | None = None,
     ) -> list[TapetidePriceBar]:
         raise self._raise_stub(f"get_price_history({ticker})")
 
@@ -626,11 +706,13 @@ class TapetideRESTClient:
         return None
 
 
-def create_tapetide_client(config: TapetideConfig) -> TapetideClient:
+def create_tapetide_client(
+    config: TapetideConfig, *, force_refresh: bool = False
+) -> TapetideClient:
     if config.mode == "stub":
         return StubTapetideClient(fixture_dir=config.fixture_dir)
     if config.mode == "mcp":
-        return TapetideMCPClient(config)
+        return TapetideMCPClient(config, force_refresh=force_refresh)
     if config.mode == "rest":
         return TapetideRESTClient(config)
     raise ValueError(f"Unsupported tapetide mode: {config.mode!r}")
