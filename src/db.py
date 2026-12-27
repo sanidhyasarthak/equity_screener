@@ -9,6 +9,7 @@ import duckdb
 
 if TYPE_CHECKING:
     from src.ingestion.universe_builder import UniverseBuildResult
+    from src.quant.pipeline import QuantBuildResult
 
 SCHEMA_STATEMENTS: tuple[str, ...] = (
     """
@@ -55,6 +56,40 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         finished_at TIMESTAMP,
         status VARCHAR,
         summary_json JSON
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS quant_metrics (
+        quarter_id VARCHAR,
+        ticker VARCHAR,
+        is_bfsi BOOLEAN,
+        is_demerger_queue BOOLEAN,
+        in_portfolio BOOLEAN,
+        sector VARCHAR,
+        value_chain_theme VARCHAR,
+        basis VARCHAR,
+        fully_diluted_mcap DOUBLE,
+        pending_dilution_pct DOUBLE,
+        equity_raises_3y INTEGER,
+        governance_dilution_flag BOOLEAN,
+        subsidiary_divergence_flag BOOLEAN,
+        debt_divergence_pct DOUBLE,
+        cash_divergence_pct DOUBLE,
+        cwip_to_gross_block DOUBLE,
+        cwip_roce_exempt BOOLEAN,
+        disqualified BOOLEAN,
+        disqualify_reason VARCHAR,
+        quality_score DOUBLE,
+        growth_score DOUBLE,
+        valuation_score DOUBLE,
+        reinvestment_score DOUBLE,
+        universe_percentile DOUBLE,
+        sector_percentile DOUBLE,
+        blended_rank_score DOUBLE,
+        quant_rank INTEGER,
+        selected_for_shortlist BOOLEAN,
+        selection_reason VARCHAR,
+        PRIMARY KEY (quarter_id, ticker)
     )
     """,
 )
@@ -256,3 +291,140 @@ def diff_universe_snapshots(
         "removed": removed,
         "rank_movers": rank_movers,
     }
+
+
+def save_quant_result(conn: duckdb.DuckDBPyConnection, result: QuantBuildResult) -> None:
+    init_schema(conn)
+    quarter_id = result.quarter_id
+    now = datetime.now(UTC).replace(tzinfo=None)
+    run_id = f"{quarter_id}_quant_{now.strftime('%Y%m%dT%H%M%S%f')}"
+
+    conn.begin()
+    try:
+        conn.execute("DELETE FROM quant_metrics WHERE quarter_id = ?", [quarter_id])
+
+        if result.metrics:
+            conn.executemany(
+                """
+                INSERT INTO quant_metrics (
+                    quarter_id, ticker, is_bfsi, is_demerger_queue, in_portfolio,
+                    sector, value_chain_theme, basis, fully_diluted_mcap,
+                    pending_dilution_pct, equity_raises_3y, governance_dilution_flag,
+                    subsidiary_divergence_flag, debt_divergence_pct, cash_divergence_pct,
+                    cwip_to_gross_block, cwip_roce_exempt, disqualified, disqualify_reason,
+                    quality_score, growth_score, valuation_score, reinvestment_score,
+                    universe_percentile, sector_percentile, blended_rank_score,
+                    quant_rank, selected_for_shortlist, selection_reason
+                ) VALUES (
+                    ?, ?, ?, ?, ?,
+                    ?, ?, ?, ?,
+                    ?, ?, ?,
+                    ?, ?, ?,
+                    ?, ?, ?, ?,
+                    ?, ?, ?, ?,
+                    ?, ?, ?,
+                    ?, ?, ?
+                )
+                """,
+                [
+                    (
+                        m.quarter_id,
+                        m.ticker,
+                        m.is_bfsi,
+                        m.is_demerger_queue,
+                        m.in_portfolio,
+                        m.sector,
+                        m.value_chain_theme,
+                        m.basis,
+                        m.fully_diluted_mcap,
+                        m.pending_dilution_pct,
+                        m.equity_raises_3y,
+                        m.governance_dilution_flag,
+                        m.subsidiary_divergence_flag,
+                        m.debt_divergence_pct,
+                        m.cash_divergence_pct,
+                        m.cwip_to_gross_block,
+                        m.cwip_roce_exempt,
+                        m.disqualified,
+                        m.disqualify_reason,
+                        m.quality_score,
+                        m.growth_score,
+                        m.valuation_score,
+                        m.reinvestment_score,
+                        m.universe_percentile,
+                        m.sector_percentile,
+                        m.blended_rank_score,
+                        m.quant_rank,
+                        m.selected_for_shortlist,
+                        m.selection_reason,
+                    )
+                    for m in result.metrics
+                ],
+            )
+
+            demerger_tickers = [m.ticker for m in result.metrics if m.is_demerger_queue]
+            if demerger_tickers:
+                conn.executemany(
+                    """
+                    UPDATE universe_snapshots
+                    SET is_demerger_queue = TRUE
+                    WHERE quarter_id = ? AND ticker = ?
+                    """,
+                    [(quarter_id, t) for t in demerger_tickers],
+                )
+
+        conn.execute(
+            """
+            INSERT INTO pipeline_runs (
+                run_id, quarter_id, stage, as_of_date, source, mcap_basis,
+                started_at, finished_at, status, summary_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                run_id,
+                quarter_id,
+                "quant",
+                result.as_of_date,
+                result.source,
+                "FULLY_DILUTED_MCAP",
+                now,
+                now,
+                "SUCCESS",
+                json.dumps(result.summary_dict()),
+            ],
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def load_quant_metrics(
+    conn: duckdb.DuckDBPyConnection,
+    quarter_id: str,
+    *,
+    only_selected: bool = False,
+) -> list[dict[str, Any]]:
+    where_clause = "WHERE quarter_id = ?"
+    params: list[Any] = [quarter_id]
+    if only_selected:
+        where_clause += " AND selected_for_shortlist = TRUE"
+
+    cursor = conn.execute(
+        f"""
+        SELECT quarter_id, ticker, is_bfsi, is_demerger_queue, in_portfolio,
+               sector, value_chain_theme, basis, fully_diluted_mcap,
+               pending_dilution_pct, equity_raises_3y, governance_dilution_flag,
+               subsidiary_divergence_flag, debt_divergence_pct, cash_divergence_pct,
+               cwip_to_gross_block, cwip_roce_exempt, disqualified, disqualify_reason,
+               quality_score, growth_score, valuation_score, reinvestment_score,
+               universe_percentile, sector_percentile, blended_rank_score,
+               quant_rank, selected_for_shortlist, selection_reason
+        FROM quant_metrics
+        {where_clause}
+        ORDER BY quant_rank ASC NULLS LAST, ticker ASC
+        """,
+        params,
+    )
+    columns = [desc[0] for desc in cursor.description]
+    return [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]

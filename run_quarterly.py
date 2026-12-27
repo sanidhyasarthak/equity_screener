@@ -13,12 +13,18 @@ from src.db import (
     diff_universe_snapshots,
     get_connection,
     load_ipo_watchlist,
+    load_quant_metrics,
     load_universe_snapshot,
 )
 from src.ingestion.universe_builder import (
     UniverseBuildResult,
     build_universe,
     export_universe_csvs,
+)
+from src.quant.pipeline import (
+    QuantBuildResult,
+    export_quant_csvs,
+    run_quant_screen,
 )
 
 console = Console()
@@ -163,15 +169,98 @@ def _render_universe_summary(
             )
 
 
+def _render_quant_summary(
+    result: QuantBuildResult,
+    db_path: Path,
+) -> None:
+    summary = result.summary_dict()
+
+    stats = Table(title=f"Stage 2 Quant Summary — {result.quarter_id}")
+    stats.add_column("Metric", style="bold")
+    stats.add_column("Value", justify="right")
+
+    stats.add_row("As-Of Date", summary["as_of_date"])
+    stats.add_row("Source", summary["source"])
+    stats.add_row("Evaluated", str(summary["evaluated_count"]))
+    stats.add_row("Survivors (Passed Forensic)", str(summary["survivors_count"]))
+    stats.add_row("Disqualified", str(summary["disqualified_count"]))
+    stats.add_row("Shortlisted", str(summary["shortlist_count"]))
+    stats.add_row("  Non-BFSI", str(summary["shortlist_non_bfsi"]))
+    stats.add_row("  BFSI", str(summary["shortlist_bfsi"]))
+    stats.add_row("  Portfolio Carryover", str(summary["portfolio_carryover_count"]))
+    stats.add_row("Demerger Queue", str(summary["demerger_queue_count"]))
+    stats.add_row("Subsidiary Divergence Flags", str(summary["subsidiary_divergence_count"]))
+    stats.add_row("Governance Dilution Flags", str(summary["governance_dilution_count"]))
+    stats.add_row("CWIP ROCE Exempt", str(summary["cwip_roce_exempt_count"]))
+    console.print(stats)
+
+    if summary["provider_notes"]:
+        notes_table = Table(title="Quant Provider Notes")
+        notes_table.add_column("Note", style="cyan")
+        for note in summary["provider_notes"][:20]:
+            notes_table.add_row(note)
+        console.print(notes_table)
+
+    disq_counts = summary["disqualify_reason_counts"]
+    if disq_counts:
+        d_table = Table(title="Disqualifier Breakdown")
+        d_table.add_column("Reason", style="red")
+        d_table.add_column("Count", justify="right")
+        for reason, count in sorted(disq_counts.items(), key=lambda kv: (-kv[1], kv[0])):
+            d_table.add_row(reason, str(count))
+        console.print(d_table)
+
+    sector_counts = summary["shortlist_sector_counts"]
+    if sector_counts:
+        s_table = Table(title="Shortlist Sector Distribution")
+        s_table.add_column("Sector", style="green")
+        s_table.add_column("Count", justify="right")
+        for sector, count in sorted(sector_counts.items(), key=lambda kv: (-kv[1], kv[0])):
+            s_table.add_row(sector, str(count))
+        console.print(s_table)
+
+    conn = get_connection(db_path)
+    try:
+        shortlisted = load_quant_metrics(conn, result.quarter_id, only_selected=True)
+    finally:
+        conn.close()
+
+    top = Table(title=f"Shortlisted Candidates (top 15 of {len(shortlisted)} in {db_path})")
+    top.add_column("Rank", justify="right")
+    top.add_column("Ticker", style="cyan")
+    top.add_column("Sector")
+    top.add_column("Basis")
+    top.add_column("Dil MCap (Cr)", justify="right")
+    top.add_column("Blended Score", justify="right")
+    top.add_column("BFSI", justify="center")
+    top.add_column("Selection")
+    for row in shortlisted[:15]:
+        mcap = row["fully_diluted_mcap"]
+        score = row["blended_rank_score"]
+        top.add_row(
+            str(row["quant_rank"]) if row["quant_rank"] is not None else "-",
+            row["ticker"],
+            row["sector"],
+            row["basis"],
+            f"{mcap:,.0f}" if mcap is not None else "-",
+            f"{score:.2f}" if score is not None else "-",
+            "Y" if row["is_bfsi"] else "N",
+            row["selection_reason"],
+        )
+    console.print(top)
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="NSE Mid/Smallcap Equity Screener — Phase 1 Universe Builder"
+        description=(
+            "NSE Mid/Smallcap Equity Screener — Phase 1 Universe Builder & Phase 2 Quant Engine"
+        )
     )
     parser.add_argument(
         "--stage",
-        choices=["universe"],
+        choices=["universe", "quant", "all"],
         default="universe",
-        help="Pipeline stage to execute (Stage 1: universe).",
+        help="Pipeline stage to execute (universe, quant, or all).",
     )
     parser.add_argument(
         "--quarter",
@@ -234,6 +323,13 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Bypass cached API/CSV files and re-fetch from NSE.",
     )
+    parser.add_argument(
+        "--target-pool",
+        dest="target_pool",
+        type=int,
+        default=None,
+        help="Optional target shortlist pool size for Stage 2 quant screening.",
+    )
     return parser.parse_args()
 
 
@@ -250,7 +346,7 @@ def main() -> None:
     if args.portfolio_file:
         portfolio_tickers |= _load_portfolio_file(Path(args.portfolio_file))
 
-    if args.stage == "universe":
+    if args.stage in {"universe", "all"}:
         result = build_universe(
             quarter_id=args.quarter,
             settings=settings,
@@ -271,6 +367,23 @@ def main() -> None:
             show_ipo_watchlist=args.show_ipo_watchlist,
             diff_from=args.diff_from,
         )
+
+    if args.stage in {"quant", "all"}:
+        quant_source = "hybrid" if args.source == "nse" else args.source
+        q_result = run_quant_screen(
+            quarter_id=args.quarter,
+            settings=settings,
+            source=quant_source,
+            as_of_date=as_of,
+            local_dir=local_dir,
+            db_path=db_path,
+            target_pool_size=args.target_pool,
+        )
+        if args.export_dir:
+            q_exported = export_quant_csvs(q_result, Path(args.export_dir))
+            for label, path in q_exported.items():
+                console.print(f"Exported {label}: {path}")
+        _render_quant_summary(q_result, db_path)
 
 
 if __name__ == "__main__":

@@ -225,3 +225,36 @@ universe:
       - "capital markets"
       - "securities"
   portfolio_holdings: []
+
+quant:
+  frozen_until_quarter: "FY28_Q2"
+  subsidiary_divergence_threshold_pct: 15.0
+  pending_dilution_flag_pct: 5.0
+  equity_raises_3y_flag_count: 2
+  demerger_lookback_months: 36
+  non_bfsi_disqualifiers:
+    max_promoter_pledge_pct: 15.0
+    require_positive_3y_cfo_to_ebitda: true
+    min_3y_cfo_to_ebitda: 0.0
+    max_consecutive_negative_cfo_years: 2
+    disqualify_on_auditor_qualification_or_resignation: true
+    max_receivable_days_drift_vs_rev_pct: 25.0
+    min_receivable_days_for_drift_check: 45.0
+  bfsi_disqualifiers:
+    max_promoter_pledge_pct: 15.0
+    disqualify_on_rising_gnpa_nnpa: true
+    min_pcr_vs_peer_floor_pct: 5.0
+    min_pcr_absolute_floor_pct: 50.0
+    max_credit_cost_spike_bps: 100.0
+    disqualify_on_auditor_qualification_or_resignation: true
+  composite_weights:
+    universe_percentile_weight: 0.50
+    sector_percentile_weight: 0.50
+    quality_weight: 0.30
+    growth_weight: 0.25
+    valuation_weight: 0.25
+    reinvestment_weight: 0.20
+  cwip_to_gross_block_exemption: 0.20
+  sector_feeder_cap: 7
+  shortlist_target_min: 40
+  shortlist_target_max: 60

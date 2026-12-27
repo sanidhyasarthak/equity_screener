@@ -1,7 +1,7 @@
 [project]
 name = "equity-screener"
 version = "0.1.0"
-description = "NSE Mid/Smallcap Equity Screener — Phase 1 Universe Builder"
+description = "NSE Mid/Smallcap Equity Screener — Phase 1 Universe Builder & Phase 2 Quant Engine"
 requires-python = ">=3.12"
 dependencies = [
     "duckdb>=1.1",

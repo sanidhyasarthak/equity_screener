@@ -285,6 +285,30 @@ class TapetideClient(Protocol):
         as_of_date: date,
     ) -> dict[str, str] | None: ...
 
+    def get_financials(
+        self,
+        ticker: str,
+        *,
+        section: str | None = None,
+        basis: str = "preferred",
+        periods: int = 10,
+        as_of: date | None = None,
+    ) -> dict[str, Any]: ...
+
+    def get_shareholding(self, ticker: str) -> dict[str, Any]: ...
+
+    def get_promoter_pledge(self, ticker: str, *, quarters: int = 12) -> dict[str, Any]: ...
+
+    def get_corporate_actions(self, ticker: str, *, limit: int = 50) -> dict[str, Any]: ...
+
+    def get_lender_metrics(
+        self,
+        ticker: str,
+        *,
+        basis: str | None = None,
+        as_of: date | None = None,
+    ) -> dict[str, Any]: ...
+
     def close(self) -> None: ...
 
 
@@ -355,6 +379,48 @@ class StubTapetideClient:
         if isinstance(payload.get("data"), dict):
             return {str(k): str(v) for k, v in payload["data"].items() if v is not None}
         return {str(k): str(v) for k, v in payload.items() if v is not None}
+
+    def get_financials(
+        self,
+        ticker: str,
+        *,
+        section: str | None = None,
+        basis: str = "preferred",
+        periods: int = 10,
+        as_of: date | None = None,
+    ) -> dict[str, Any]:
+        symbol = ticker.strip().upper()
+        primary = self.fixture_dir / "financials" / f"{symbol}_{basis}.json"
+        if primary.exists():
+            return json.loads(primary.read_text(encoding="utf-8"))
+        fallback = self.fixture_dir / "financials" / f"{symbol}.json"
+        return self._load_json(fallback, f"get_financials({symbol})")
+
+    def get_shareholding(self, ticker: str) -> dict[str, Any]:
+        symbol = ticker.strip().upper()
+        path = self.fixture_dir / "shareholding" / f"{symbol}.json"
+        return self._load_json(path, f"get_shareholding({symbol})")
+
+    def get_promoter_pledge(self, ticker: str, *, quarters: int = 12) -> dict[str, Any]:
+        symbol = ticker.strip().upper()
+        path = self.fixture_dir / "pledge" / f"{symbol}.json"
+        return self._load_json(path, f"get_promoter_pledge({symbol})")
+
+    def get_corporate_actions(self, ticker: str, *, limit: int = 50) -> dict[str, Any]:
+        symbol = ticker.strip().upper()
+        path = self.fixture_dir / "corp_actions" / f"{symbol}.json"
+        return self._load_json(path, f"get_corporate_actions({symbol})")
+
+    def get_lender_metrics(
+        self,
+        ticker: str,
+        *,
+        basis: str | None = None,
+        as_of: date | None = None,
+    ) -> dict[str, Any]:
+        symbol = ticker.strip().upper()
+        path = self.fixture_dir / "lender_metrics" / f"{symbol}.json"
+        return self._load_json(path, f"get_lender_metrics({symbol})")
 
     def close(self) -> None:
         return None
@@ -578,6 +644,69 @@ class TapetideMCPClient:
         data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
         return {str(k): str(v) for k, v in data.items() if v is not None}
 
+    def get_financials(
+        self,
+        ticker: str,
+        *,
+        section: str | None = None,
+        basis: str = "preferred",
+        periods: int = 10,
+        as_of: date | None = None,
+    ) -> dict[str, Any]:
+        symbol = ticker.strip().upper()
+        args: dict[str, Any] = {"symbol": symbol, "basis": basis, "periods": periods}
+        if section is not None:
+            args["section"] = section
+        if as_of is not None:
+            args["as_of"] = as_of.isoformat()
+        payload = self.call_tool("get_financials", args)
+        cache_name = (
+            f"{symbol}_{basis}.json"
+            if section is None
+            else f"{symbol}_{basis}_{section}.json"
+        )
+        self._write_cache(self._fixture_dir / "financials" / cache_name, payload)
+        return payload
+
+    def get_shareholding(self, ticker: str) -> dict[str, Any]:
+        symbol = ticker.strip().upper()
+        payload = self.call_tool("get_shareholding", {"symbol": symbol})
+        self._write_cache(self._fixture_dir / "shareholding" / f"{symbol}.json", payload)
+        return payload
+
+    def get_promoter_pledge(self, ticker: str, *, quarters: int = 12) -> dict[str, Any]:
+        symbol = ticker.strip().upper()
+        payload = self.call_tool(
+            "get_promoter_pledge", {"symbol": symbol, "quarters": quarters}
+        )
+        self._write_cache(self._fixture_dir / "pledge" / f"{symbol}.json", payload)
+        return payload
+
+    def get_corporate_actions(self, ticker: str, *, limit: int = 50) -> dict[str, Any]:
+        symbol = ticker.strip().upper()
+        payload = self.call_tool(
+            "get_corporate_actions", {"symbol": symbol, "limit": limit}
+        )
+        self._write_cache(self._fixture_dir / "corp_actions" / f"{symbol}.json", payload)
+        return payload
+
+    def get_lender_metrics(
+        self,
+        ticker: str,
+        *,
+        basis: str | None = None,
+        as_of: date | None = None,
+    ) -> dict[str, Any]:
+        symbol = ticker.strip().upper()
+        args: dict[str, Any] = {"symbol": symbol}
+        if basis is not None:
+            args["basis"] = basis
+        if as_of is not None:
+            args["as_of"] = as_of.isoformat()
+        payload = self.call_tool("get_lender_metrics", args)
+        self._write_cache(self._fixture_dir / "lender_metrics" / f"{symbol}.json", payload)
+        return payload
+
     def close(self) -> None:
         if self._owns_client:
             self._client.close()
@@ -621,6 +750,35 @@ class TapetideRESTClient:
         as_of_date: date,
     ) -> dict[str, str] | None:
         raise self._raise_stub(f"get_identifiers_asof({ticker})")
+
+    def get_financials(
+        self,
+        ticker: str,
+        *,
+        section: str | None = None,
+        basis: str = "preferred",
+        periods: int = 10,
+        as_of: date | None = None,
+    ) -> dict[str, Any]:
+        raise self._raise_stub(f"get_financials({ticker})")
+
+    def get_shareholding(self, ticker: str) -> dict[str, Any]:
+        raise self._raise_stub(f"get_shareholding({ticker})")
+
+    def get_promoter_pledge(self, ticker: str, *, quarters: int = 12) -> dict[str, Any]:
+        raise self._raise_stub(f"get_promoter_pledge({ticker})")
+
+    def get_corporate_actions(self, ticker: str, *, limit: int = 50) -> dict[str, Any]:
+        raise self._raise_stub(f"get_corporate_actions({ticker})")
+
+    def get_lender_metrics(
+        self,
+        ticker: str,
+        *,
+        basis: str | None = None,
+        as_of: date | None = None,
+    ) -> dict[str, Any]:
+        raise self._raise_stub(f"get_lender_metrics({ticker})")
 
     def close(self) -> None:
         return None

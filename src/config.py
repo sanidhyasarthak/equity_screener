@@ -52,10 +52,82 @@ class UniverseConfig(BaseModel):
         return self
 
 
+class NonBfsiDisqualifierConfig(BaseModel):
+    max_promoter_pledge_pct: float = Field(default=15.0, ge=0.0, le=100.0)
+    require_positive_3y_cfo_to_ebitda: bool = True
+    min_3y_cfo_to_ebitda: float = 0.0
+    max_consecutive_negative_cfo_years: int = Field(default=2, ge=1)
+    disqualify_on_auditor_qualification_or_resignation: bool = True
+    max_receivable_days_drift_vs_rev_pct: float = Field(default=25.0, ge=0.0)
+    min_receivable_days_for_drift_check: float = Field(default=45.0, ge=0.0)
+
+
+class BfsiDisqualifierConfig(BaseModel):
+    max_promoter_pledge_pct: float = Field(default=15.0, ge=0.0, le=100.0)
+    disqualify_on_rising_gnpa_nnpa: bool = True
+    min_pcr_vs_peer_floor_pct: float = Field(default=5.0, ge=0.0)
+    min_pcr_absolute_floor_pct: float = Field(default=50.0, ge=0.0, le=100.0)
+    max_credit_cost_spike_bps: float = Field(default=100.0, ge=0.0)
+    disqualify_on_auditor_qualification_or_resignation: bool = True
+
+
+class CompositeWeightsConfig(BaseModel):
+    universe_percentile_weight: float = Field(default=0.50, ge=0.0, le=1.0)
+    sector_percentile_weight: float = Field(default=0.50, ge=0.0, le=1.0)
+    quality_weight: float = Field(default=0.30, ge=0.0, le=1.0)
+    growth_weight: float = Field(default=0.25, ge=0.0, le=1.0)
+    valuation_weight: float = Field(default=0.25, ge=0.0, le=1.0)
+    reinvestment_weight: float = Field(default=0.20, ge=0.0, le=1.0)
+
+    @model_validator(mode="after")
+    def validate_sums(self) -> CompositeWeightsConfig:
+        blend_sum = self.universe_percentile_weight + self.sector_percentile_weight
+        if abs(blend_sum - 1.0) > 1e-6:
+            raise ValueError(
+                "universe_percentile_weight + sector_percentile_weight "
+                f"must equal 1.0 (got {blend_sum})"
+            )
+        pillar_sum = (
+            self.quality_weight
+            + self.growth_weight
+            + self.valuation_weight
+            + self.reinvestment_weight
+        )
+        if abs(pillar_sum - 1.0) > 1e-6:
+            raise ValueError(
+                f"composite pillar weights must equal 1.0 (got {pillar_sum})"
+            )
+        return self
+
+
+class QuantConfig(BaseModel):
+    frozen_until_quarter: str = "FY28_Q2"
+    subsidiary_divergence_threshold_pct: float = Field(default=15.0, ge=0.0)
+    pending_dilution_flag_pct: float = Field(default=5.0, ge=0.0)
+    equity_raises_3y_flag_count: int = Field(default=2, ge=1)
+    demerger_lookback_months: int = Field(default=36, ge=1)
+    non_bfsi_disqualifiers: NonBfsiDisqualifierConfig = Field(
+        default_factory=NonBfsiDisqualifierConfig
+    )
+    bfsi_disqualifiers: BfsiDisqualifierConfig = Field(default_factory=BfsiDisqualifierConfig)
+    composite_weights: CompositeWeightsConfig = Field(default_factory=CompositeWeightsConfig)
+    cwip_to_gross_block_exemption: float = Field(default=0.20, ge=0.0)
+    sector_feeder_cap: int = Field(default=7, ge=1)
+    shortlist_target_min: int = Field(default=40, ge=1)
+    shortlist_target_max: int = Field(default=60, ge=1)
+
+    @model_validator(mode="after")
+    def validate_targets(self) -> QuantConfig:
+        if self.shortlist_target_min > self.shortlist_target_max:
+            raise ValueError("shortlist_target_min cannot exceed shortlist_target_max")
+        return self
+
+
 class PipelineSettings(BaseModel):
     project: ProjectConfig = Field(default_factory=ProjectConfig)
     tapetide: TapetideConfig = Field(default_factory=TapetideConfig)
     universe: UniverseConfig = Field(default_factory=UniverseConfig)
+    quant: QuantConfig = Field(default_factory=QuantConfig)
 
 
 def load_settings(path: Path | str = "config/settings.yaml") -> PipelineSettings:

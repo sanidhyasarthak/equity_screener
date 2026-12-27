@@ -313,6 +313,7 @@ def test_duckdb_schema_and_idempotent_persistence(tmp_path: Path, settings) -> N
             "universe_snapshots",
             "universe_exclusions",
             "pipeline_runs",
+            "quant_metrics",
         } == tables
 
         snapshot_cols = [
