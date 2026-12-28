@@ -13,17 +13,21 @@ NSE Mid/Smallcap Equity Screener — **Phase 1: Universe Builder & Phase 2: Quan
 - Tags dual-track `is_bfsi` vs Non-BFSI (keeping fee-based capital-market intermediaries Non-BFSI) and assigns value-chain themes.
 - Runs snapshot integrity checks (`validate_universe_snapshot`), persists `universe_snapshots`, `universe_exclusions`, and `pipeline_runs` into DuckDB (`data/pipeline.duckdb`), exports CSV splits, and diffs snapshots across quarters.
 
-## Phase 2 Scope (Quantitative Engine)
+## Phase 2: Quantitative Engine (In Progress)
+
+See [PHASE2_STATUS.md](PHASE2_STATUS.md) for the full Phase 2 status breakdown, known gaps, and prioritized remaining checklist.
+
+**Implemented:**
 
 - **Ingestion (`src/ingestion/fundamentals.py`, `src/ingestion/corp_actions.py`):**
   - Extends `tapetide_client.py` with `get_financials`, `get_shareholding`, `get_promoter_pledge`, `get_corporate_actions`, and `get_lender_metrics` (stubbed until subscription, with offline JSON fixture support).
-  - Parses BSE/NSE Shareholding Pattern XBRL XMLs (warrants, CCDs, OCDs, ESOPs, promoter holding & pledge), financial XBRL XMLs, and trailing 36-month corporate actions (demergers, schemes of arrangement, QIPs/preferential allotments/rights issues).
+  - Initial parsers for BSE/NSE Shareholding Pattern XBRL XMLs (warrants, CCDs, OCDs, ESOPs, promoter holding & pledge), financial XBRL XMLs, and trailing 36-month corporate actions (demergers, schemes of arrangement, QIPs/preferential allotments/rights issues).
 - **Accounting Guards (`src/quant/accounting_guards.py`):**
   - Programmatic Consolidated vs. Standalone fallback (never mixing bases across periods).
   - Flags `SUBSIDIARY_DIVERGENCE` when consolidated vs. standalone debt or cash diverges by `> 15%`.
   - Computes Fully Diluted Market Cap and flags `GOVERNANCE_DILUTION_CHECK` for `>= 5%` pending dilution or `>= 2` equity raises in 3 years.
   - Computes `CWIP / Gross Block` and marks `CWIP_INFLECTION_EXEMPT` when `>= 0.20`.
-  - Routes recent demergers/restructurings into `is_demerger_queue` (bypassing multi-year CAGR penalties).
+  - Passes through `is_demerger_queue` flag (`DEMERGER_QUEUE`).
 - **Hard Forensic Disqualifiers (`src/quant/disqualifiers.py`):**
   - **Non-BFSI:** promoter pledge `> 15%` (exempting zero-promoter professionally managed firms), auditor qualification/resignation/going-concern doubt, negative 3-year cumulative CFO/EBITDA, `2+` consecutive years of negative CFO, receivable days expansion `> 25%`, and negative net worth.
   - **BFSI:** auditor qualification/resignation/going-concern doubt, promoter pledge `> 15%`, rising GNPA/NNPA trend, PCR below peer floor, and credit-cost spike `> 100 bps`.
@@ -32,7 +36,17 @@ NSE Mid/Smallcap Equity Screener — **Phase 1: Universe Builder & Phase 2: Quan
   - Applies sector feeder cap (max `7` per sector), targets a `40–60` stock shortlist, and force-includes existing portfolio holdings.
   - Persists results to `quant_metrics` and `pipeline_runs` in DuckDB and exports `quant_shortlist.csv`, `quant_all_metrics.csv`, and `quant_disqualified.csv`.
 - **Graveyard Validation Gate (`config/graveyard_tickers.json`, `tests/test_graveyard_set.py`):**
-  - Automated regression suite verifying forensic disqualifiers catch all 18 historical NSE blowups without falsely disqualifying clean control compounders.
+  - Automated regression suite checking forensic disqualifiers against 18 historical NSE blowups and 5 synthetic control compounders (backed by reconstructed JSON fixtures in `tests/fixtures/graveyard_financials.json`).
+
+**Remaining:**
+
+- Live primary fundamental source activation/validation (Tapetide MCP/REST or Screener.in/commercial API adapter) plus automated BSE/NSE fetchers for XBRL financial/shareholding filings and 36-month corporate actions.
+- Enriching `cmp`, `basic_mcap_cr`, `basic_shares`, and `pending_convertible_shares` on the Tapetide path, plus quarterly/TTM ingestion, strict diluted EPS extraction, and automated `auditor_flags` ingestion.
+- Hardening XBRL parsers against real BSE/NSE filings (`contextRef`/`unitRef`/scale handling and fixing the context filter in `parse_shareholding_xbrl_xml`).
+- Aligning `period_end` dates for subsidiary divergence and separating `is_demerger_queue` tickers into a dedicated TTM + balance-sheet-health side-queue.
+- Segmenting BFSI peer PCR floors by sub-sector (and separating Insurers), surfacing missing forensic data-coverage flags, fixing missing-value imputation (`50.0`) and unused `op_margin`, verifying granular sector caps and cross-track ranking, and persisting/enforcing the `FY28_Q2` quant config hash.
+- Backing graveyard fixtures with audited 1–2 year pre-collapse filings (removing hindsight `auditor_flags`), replacing synthetic controls with real compounders plus cyclical peak traps, and parsing representative filings through XBRL/corporate-action parsers.
+- Executing a full live dry run against a ~350-stock quarterly snapshot (and running the 16 Phase 2 tests once dev dependencies are synced).
 
 ## Tapetide Configuration (Stubbed Until Subscription)
 
