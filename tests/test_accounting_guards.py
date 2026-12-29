@@ -223,3 +223,154 @@ def test_corporate_actions_demerger_and_equity_raise_detection() -> None:
     assert summary.has_recent_demerger is True
     assert len(summary.demerger_events) == 1
     assert summary.equity_raises_3y == 2
+
+
+def test_subsidiary_divergence_flags_period_mismatch() -> None:
+    cfg = QuantConfig(subsidiary_divergence_threshold_pct=15.0)
+    company = CompanyFundamentals(
+        ticker="MISMATCH",
+        has_subsidiaries=True,
+        consolidated_periods=[
+            AnnualFinancialPeriod(
+                period_label="FY24",
+                period_end=date(2024, 3, 31),
+                revenue=1500.0,
+                debt=600.0,
+                cash=100.0,
+            )
+        ],
+        standalone_periods=[
+            AnnualFinancialPeriod(
+                period_label="FY23",
+                period_end=date(2023, 3, 31),
+                revenue=1200.0,
+                debt=100.0,
+                cash=50.0,
+            )
+        ],
+    )
+    guard = evaluate_accounting_guards(company, cfg)
+    assert guard.subsidiary_divergence_flag is False
+    assert "PERIOD_MISMATCH_SUBSIDIARY_CHECK" in guard.flags
+
+
+def test_strict_diluted_eps_and_anomaly_guards() -> None:
+    cfg = QuantConfig(share_count_jump_flag_pct=5.0, price_jump_anomaly_pct=20.0)
+    company = CompanyFundamentals(
+        ticker="ANOMALY",
+        cmp=200.0,
+        basic_shares=11_000_000.0,
+        pending_convertible_shares=1_100_000.0,
+        max_abs_daily_return_pct=24.5,
+        standalone_periods=[
+            AnnualFinancialPeriod(
+                period_label="FY23",
+                period_end=date(2023, 3, 31),
+                revenue=800.0,
+                pat=100.0,
+                basic_shares=10_000_000.0,
+                basic_eps=10.0,
+            ),
+            AnnualFinancialPeriod(
+                period_label="FY24",
+                period_end=date(2024, 3, 31),
+                revenue=1000.0,
+                pat=121.0,
+                basic_shares=11_000_000.0,
+                basic_eps=11.0,
+            ),
+        ],
+    )
+    guard = evaluate_accounting_guards(company, cfg)
+    assert "SHARE_COUNT_JUMP_ANOMALY" in guard.flags
+    assert "PRICE_JUMP_ANOMALY" in guard.flags
+    assert guard.governance_dilution_flag is True
+    assert guard.selected_periods[-1].diluted_eps == pytest.approx(100.0)
+
+
+def test_shareholding_xbrl_filters_non_total_context_and_normalizes_fraction() -> None:
+    xml_doc = """<?xml version="1.0" encoding="UTF-8"?>
+    <xbrli:xbrl xmlns:xbrli="http://www.xbrl.org/2003/instance"
+                xmlns:xbrldi="http://xbrl.org/2006/xbrldi"
+                xmlns:in-bse-shp="http://www.bseindia.com/xbrl/shp/2020-03-31/in-bse-shp">
+        <xbrli:context id="TotalI">
+            <xbrli:period><xbrli:instant>2026-09-30</xbrli:instant></xbrli:period>
+        </xbrli:context>
+        <xbrli:context id="PromoterI">
+            <xbrli:entity>
+                <xbrli:identifier scheme="http://www.bseindia.com">TEST</xbrli:identifier>
+                <xbrli:segment>
+                    <xbrldi:explicitMember dimension="a">PromoterMember</xbrldi:explicitMember>
+                </xbrli:segment>
+            </xbrli:entity>
+            <xbrli:period><xbrli:instant>2026-09-30</xbrli:instant></xbrli:period>
+        </xbrli:context>
+        <xbrli:context id="PublicI">
+            <xbrli:entity>
+                <xbrli:identifier scheme="http://www.bseindia.com">TEST</xbrli:identifier>
+                <xbrli:segment>
+                    <xbrldi:explicitMember dimension="a">PublicMember</xbrldi:explicitMember>
+                </xbrli:segment>
+            </xbrli:entity>
+            <xbrli:period><xbrli:instant>2026-09-30</xbrli:instant></xbrli:period>
+        </xbrli:context>
+        <in-bse-shp:NumberOfFullyPaidUpEquityShares contextRef="TotalI">
+            10000000
+        </in-bse-shp:NumberOfFullyPaidUpEquityShares>
+        <in-bse-shp:NumberOfSharesUnderlyingOutstandingWarrants contextRef="TotalI">
+            200000
+        </in-bse-shp:NumberOfSharesUnderlyingOutstandingWarrants>
+        <in-bse-shp:NumberOfSharesUnderlyingOutstandingWarrants contextRef="PublicI">
+            9000000
+        </in-bse-shp:NumberOfSharesUnderlyingOutstandingWarrants>
+        <in-bse-shp:ShareholdingAsAPercentageOfTotalNumberOfSharesOfPromoterAndPromoterGroup
+            contextRef="PromoterI">
+            0.525
+        </in-bse-shp:ShareholdingAsAPercentageOfTotalNumberOfSharesOfPromoterAndPromoterGroup>
+        <in-bse-shp:NumberOfSharesHeldByPromoterAndPromoterGroup contextRef="PromoterI">
+            5250000
+        </in-bse-shp:NumberOfSharesHeldByPromoterAndPromoterGroup>
+    </xbrli:xbrl>
+    """
+    info = parse_shareholding_xbrl_xml(xml_doc, ticker="CTXTEST")
+    assert info.pending_dilution_shares == pytest.approx(200_000.0)
+    assert info.promoter_holding_pct == pytest.approx(52.5)
+
+
+def test_parse_auditor_flags_from_announcements() -> None:
+    from src.ingestion.corp_actions import parse_auditor_flags_from_announcements
+
+    flags, has_ndu = parse_auditor_flags_from_announcements(
+        [
+            {
+                "an_dt": "2026-05-01",
+                "desc": "Auditor issued an unmodified opinion with no material uncertainty",
+            },
+            {
+                "an_dt": "2026-06-15",
+                "desc": "Disclosure of non-disposal undertaking (NDU) on promoter shares",
+            },
+        ],
+        as_of_date=date(2026, 12, 21),
+    )
+    assert flags.qualified_opinion is False
+    assert flags.auditor_resigned is False
+    assert flags.going_concern_doubt is False
+    assert has_ndu is True
+
+    bad_flags, _ = parse_auditor_flags_from_announcements(
+        [
+            {
+                "an_dt": "2026-07-10",
+                "desc": "Resignation of statutory auditor under Section 143(12)",
+            },
+            {
+                "an_dt": "2026-08-01",
+                "desc": "Board notes qualified opinion and going concern uncertainty",
+            },
+        ],
+        as_of_date=date(2026, 12, 21),
+    )
+    assert bad_flags.auditor_resigned is True
+    assert bad_flags.qualified_opinion is True
+    assert bad_flags.going_concern_doubt is True

@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xbrli:xbrl
+    xmlns:xbrli="http://www.xbrl.org/2003/instance"
+    xmlns:xbrldi="http://xbrl.org/2006/xbrldi"
+    xmlns:iso4217="http://www.xbrl.org/2003/iso4217"
+    xmlns:in-bse-fin="http://www.bseindia.com/xbrl/fin/2020-03-31/in-bse-fin">
+  <xbrli:context id="OneD_FY24">
+    <xbrli:entity>
+      <xbrli:identifier scheme="http://www.bseindia.com">ASTRAL</xbrli:identifier>
+      <xbrli:segment>
+        <xbrldi:explicitMember dimension="in-bse-fin:ConsolidatedOrStandaloneAxis">in-bse-fin:ConsolidatedMember</xbrldi:explicitMember>
+      </xbrli:segment>
+    </xbrli:entity>
+    <xbrli:period>
+      <xbrli:startDate>2023-04-01</xbrli:startDate>
+      <xbrli:endDate>2024-03-31</xbrli:endDate>
+    </xbrli:period>
+  </xbrli:context>
+  <xbrli:context id="OneI_FY24">
+    <xbrli:entity>
+      <xbrli:identifier scheme="http://www.bseindia.com">ASTRAL</xbrli:identifier>
+      <xbrli:segment>
+        <xbrldi:explicitMember dimension="in-bse-fin:ConsolidatedOrStandaloneAxis">in-bse-fin:ConsolidatedMember</xbrldi:explicitMember>
+      </xbrli:segment>
+    </xbrli:entity>
+    <xbrli:period>
+      <xbrli:instant>2024-03-31</xbrli:instant>
+    </xbrli:period>
+  </xbrli:context>
+  <xbrli:context id="OneD_Q4FY24">
+    <xbrli:entity>
+      <xbrli:identifier scheme="http://www.bseindia.com">ASTRAL</xbrli:identifier>
+      <xbrli:segment>
+        <xbrldi:explicitMember dimension="in-bse-fin:ConsolidatedOrStandaloneAxis">in-bse-fin:ConsolidatedMember</xbrldi:explicitMember>
+      </xbrli:segment>
+    </xbrli:entity>
+    <xbrli:period>
+      <xbrli:startDate>2024-01-01</xbrli:startDate>
+      <xbrli:endDate>2024-03-31</xbrli:endDate>
+    </xbrli:period>
+  </xbrli:context>
+  <xbrli:unit id="INR">
+    <xbrli:measure>iso4217:INR</xbrli:measure>
+  </xbrli:unit>
+  <xbrli:unit id="PerShare">
+    <xbrli:measure>iso4217:INR</xbrli:measure>
+  </xbrli:unit>
+  <in-bse-fin:NatureOfReportStandaloneConsolidated contextRef="OneD_FY24">Consolidated</in-bse-fin:NatureOfReportStandaloneConsolidated>
+  <in-bse-fin:NatureOfAuditReport contextRef="OneD_FY24">Unmodified Opinion</in-bse-fin:NatureOfAuditReport>
+  <in-bse-fin:RevenueFromOperations contextRef="OneD_FY24" unitRef="INR">56400000000</in-bse-fin:RevenueFromOperations>
+  <in-bse-fin:OperatingProfit contextRef="OneD_FY24" unitRef="INR">9180000000</in-bse-fin:OperatingProfit>
+  <in-bse-fin:ProfitLossForPeriod contextRef="OneD_FY24" unitRef="INR">5460000000</in-bse-fin:ProfitLossForPeriod>
+  <in-bse-fin:CashFlowsFromUsedInOperatingActivities contextRef="OneD_FY24" unitRef="INR">7420000000</in-bse-fin:CashFlowsFromUsedInOperatingActivities>
+  <in-bse-fin:PurchaseOfPropertyPlantAndEquipment contextRef="OneD_FY24" unitRef="INR">3850000000</in-bse-fin:PurchaseOfPropertyPlantAndEquipment>
+  <in-bse-fin:DilutedEarningsPerShare contextRef="OneD_FY24" unitRef="PerShare">20.32</in-bse-fin:DilutedEarningsPerShare>
+  <in-bse-fin:Borrowings contextRef="OneI_FY24" unitRef="INR">1100000000</in-bse-fin:Borrowings>
+  <in-bse-fin:CashAndCashEquivalents contextRef="OneI_FY24" unitRef="INR">6100000000</in-bse-fin:CashAndCashEquivalents>
+  <in-bse-fin:TotalShareholdersEquity contextRef="OneI_FY24" unitRef="INR">31900000000</in-bse-fin:TotalShareholdersEquity>
+  <in-bse-fin:GrossBlock contextRef="OneI_FY24" unitRef="INR">24500000000</in-bse-fin:GrossBlock>
+  <in-bse-fin:CapitalWorkInProgress contextRef="OneI_FY24" unitRef="INR">1800000000</in-bse-fin:CapitalWorkInProgress>
+  <in-bse-fin:TradeReceivables contextRef="OneI_FY24" unitRef="INR">3900000000</in-bse-fin:TradeReceivables>
+  <in-bse-fin:RevenueFromOperations contextRef="OneD_Q4FY24" unitRef="INR">16250000000</in-bse-fin:RevenueFromOperations>
+  <in-bse-fin:ProfitLossForPeriod contextRef="OneD_Q4FY24" unitRef="INR">1810000000</in-bse-fin:ProfitLossForPeriod>
+</xbrli:xbrl>

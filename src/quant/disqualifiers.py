@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import statistics
+from collections import defaultdict
 
 from pydantic import BaseModel, Field
 
@@ -17,10 +18,15 @@ class DisqualifierResult(BaseModel):
     ticker: str
     disqualified: bool = False
     reasons: list[str] = Field(default_factory=list)
+    data_coverage_flags: list[str] = Field(default_factory=list)
 
     @property
     def primary_reason(self) -> str:
         return ",".join(self.reasons)
+
+    @property
+    def coverage_summary(self) -> str:
+        return ",".join(self.data_coverage_flags)
 
 
 def _compute_receivable_days(period: AnnualFinancialPeriod) -> float | None:
@@ -40,10 +46,22 @@ def _has_auditor_red_flag(company: CompanyFundamentals) -> bool:
     return bool(af.qualified_opinion or af.auditor_resigned or af.going_concern_doubt)
 
 
+def classify_bfsi_subsector(company: CompanyFundamentals) -> str:
+    theme = company.value_chain_theme.strip().upper()
+    sector = company.sector.strip().lower()
+    if theme == "INSURANCE" or "insurance" in sector or "insurer" in sector:
+        return "INSURANCE"
+    if theme == "LENDING_BANKS" or "bank" in sector:
+        return "BANK"
+    return "NBFC_HFC"
+
+
 def compute_bfsi_peer_median_pcr(companies: list[CompanyFundamentals]) -> float | None:
     pcrs: list[float] = []
     for comp in companies:
         if not comp.is_bfsi or not comp.lender_periods:
+            continue
+        if classify_bfsi_subsector(comp) == "INSURANCE":
             continue
         latest = sort_periods(comp.lender_periods)[-1]
         if latest.pcr_pct is not None:
@@ -53,12 +71,34 @@ def compute_bfsi_peer_median_pcr(companies: list[CompanyFundamentals]) -> float 
     return float(statistics.median(pcrs))
 
 
+def compute_bfsi_peer_median_pcr_by_subsector(
+    companies: list[CompanyFundamentals],
+) -> dict[str, float]:
+    by_sub: dict[str, list[float]] = defaultdict(list)
+    for comp in companies:
+        if not comp.is_bfsi or not comp.lender_periods:
+            continue
+        sub = classify_bfsi_subsector(comp)
+        if sub == "INSURANCE":
+            continue
+        latest = sort_periods(comp.lender_periods)[-1]
+        if latest.pcr_pct is not None:
+            by_sub[sub].append(latest.pcr_pct)
+    return {sub: float(statistics.median(vals)) for sub, vals in by_sub.items() if vals}
+
+
 def evaluate_non_bfsi_disqualifiers(
     company: CompanyFundamentals,
     guard: AccountingGuardResult,
     cfg: NonBfsiDisqualifierConfig,
 ) -> DisqualifierResult:
     reasons: list[str] = []
+    coverage_flags: list[str] = []
+
+    if company.promoter_holding_pct is None:
+        coverage_flags.append("MISSING_PROMOTER_HOLDING_DATA")
+    elif company.promoter_holding_pct > 0.01 and company.promoter_pledge_pct is None:
+        coverage_flags.append("MISSING_PROMOTER_PLEDGE_DATA")
 
     if (
         not _is_zero_promoter(company)
@@ -71,18 +111,26 @@ def evaluate_non_bfsi_disqualifiers(
         reasons.append("AUDITOR_QUALIFICATION_OR_RESIGNATION")
 
     periods = guard.selected_periods
-    if periods:
+    if not periods:
+        coverage_flags.append("MISSING_FINANCIAL_PERIODS")
+    else:
         latest = periods[-1]
-        if latest.equity is not None and latest.equity <= 0.0:
+        if latest.equity is None:
+            coverage_flags.append("MISSING_EQUITY_DATA")
+        elif latest.equity <= 0.0:
             reasons.append("NEGATIVE_NET_WORTH")
 
     cfo_periods = [p for p in periods if p.cfo is not None]
+    if periods and not cfo_periods:
+        coverage_flags.append("MISSING_CFO_DATA")
     n_consec = cfg.max_consecutive_negative_cfo_years
     if len(cfo_periods) >= n_consec and all((p.cfo or 0.0) < 0.0 for p in cfo_periods[-n_consec:]):
         reasons.append("CONSECUTIVE_NEGATIVE_CFO")
 
     if cfg.require_positive_3y_cfo_to_ebitda:
         paired = [p for p in periods if p.cfo is not None and p.ebitda is not None]
+        if periods and not paired:
+            coverage_flags.append("MISSING_EBITDA_OR_CFO_PAIR_DATA")
         if not (guard.is_demerger_queue and len(paired) < 3) and len(paired) >= 1:
             window = paired[-3:]
             sum_cfo = sum(p.cfo or 0.0 for p in window)
@@ -97,12 +145,9 @@ def evaluate_non_bfsi_disqualifiers(
     if len(periods) >= 2:
         prev_days = _compute_receivable_days(periods[-2])
         curr_days = _compute_receivable_days(periods[-1])
-        if (
-            prev_days is not None
-            and curr_days is not None
-            and prev_days > 0.0
-            and curr_days >= cfg.min_receivable_days_for_drift_check
-        ):
+        if prev_days is None or curr_days is None:
+            coverage_flags.append("MISSING_RECEIVABLES_DATA")
+        elif prev_days > 0.0 and curr_days >= cfg.min_receivable_days_for_drift_check:
             drift_pct = ((curr_days - prev_days) / prev_days) * 100.0
             if drift_pct > cfg.max_receivable_days_drift_vs_rev_pct:
                 reasons.append("RECEIVABLE_DAYS_EXPANSION")
@@ -111,6 +156,7 @@ def evaluate_non_bfsi_disqualifiers(
         ticker=company.ticker.strip().upper(),
         disqualified=bool(reasons),
         reasons=reasons,
+        data_coverage_flags=coverage_flags,
     )
 
 
@@ -119,8 +165,16 @@ def evaluate_bfsi_disqualifiers(
     cfg: BfsiDisqualifierConfig,
     *,
     peer_median_pcr: float | None = None,
+    peer_median_pcr_by_subsector: dict[str, float] | None = None,
+    guard: AccountingGuardResult | None = None,
 ) -> DisqualifierResult:
     reasons: list[str] = []
+    coverage_flags: list[str] = []
+
+    if company.promoter_holding_pct is None:
+        coverage_flags.append("MISSING_PROMOTER_HOLDING_DATA")
+    elif company.promoter_holding_pct > 0.01 and company.promoter_pledge_pct is None:
+        coverage_flags.append("MISSING_PROMOTER_PLEDGE_DATA")
 
     if cfg.disqualify_on_auditor_qualification_or_resignation and _has_auditor_red_flag(company):
         reasons.append("AUDITOR_QUALIFICATION_OR_RESIGNATION")
@@ -132,9 +186,39 @@ def evaluate_bfsi_disqualifiers(
     ):
         reasons.append("PROMOTER_PLEDGE_EXCEEDED")
 
+    subsector = classify_bfsi_subsector(company)
+    if subsector == "INSURANCE":
+        periods = (
+            guard.selected_periods
+            if guard is not None
+            else company.consolidated_periods or company.standalone_periods
+        )
+        if periods:
+            latest_fin = sort_periods(periods)[-1]
+            if latest_fin.equity is None:
+                coverage_flags.append("MISSING_EQUITY_DATA")
+            elif latest_fin.equity <= 0.0:
+                reasons.append("NEGATIVE_NET_WORTH")
+        else:
+            coverage_flags.append("MISSING_FINANCIAL_PERIODS")
+        return DisqualifierResult(
+            ticker=company.ticker.strip().upper(),
+            disqualified=bool(reasons),
+            reasons=reasons,
+            data_coverage_flags=coverage_flags,
+        )
+
     lender_periods = sort_periods(company.lender_periods)
-    if lender_periods:
+    if not lender_periods:
+        coverage_flags.append("MISSING_LENDER_METRICS_DATA")
+    else:
         latest = lender_periods[-1]
+        if latest.gnpa_pct is None or latest.nnpa_pct is None:
+            coverage_flags.append("MISSING_NPA_DATA")
+        if latest.pcr_pct is None:
+            coverage_flags.append("MISSING_PCR_DATA")
+        if latest.credit_cost_pct is None:
+            coverage_flags.append("MISSING_CREDIT_COST_DATA")
 
         if cfg.disqualify_on_rising_gnpa_nnpa and len(lender_periods) >= 2:
             gnpas = [p.gnpa_pct for p in lender_periods if p.gnpa_pct is not None]
@@ -150,9 +234,11 @@ def evaluate_bfsi_disqualifiers(
             if rising_gnpa_streak or rising_nnpa_streak or sharp_joint_jump:
                 reasons.append("RISING_GNPA_NNPA_TREND")
 
+        sub_median = (peer_median_pcr_by_subsector or {}).get(subsector)
+        ref_median = sub_median if sub_median is not None else peer_median_pcr
         pcr_floor = (
-            peer_median_pcr - cfg.min_pcr_vs_peer_floor_pct
-            if peer_median_pcr is not None
+            max(cfg.min_pcr_absolute_floor_pct, ref_median - cfg.min_pcr_vs_peer_floor_pct)
+            if ref_median is not None
             else cfg.min_pcr_absolute_floor_pct
         )
         if latest.pcr_pct is not None and latest.pcr_pct < pcr_floor:
@@ -174,6 +260,7 @@ def evaluate_bfsi_disqualifiers(
         ticker=company.ticker.strip().upper(),
         disqualified=bool(reasons),
         reasons=reasons,
+        data_coverage_flags=coverage_flags,
     )
 
 
@@ -183,11 +270,14 @@ def evaluate_disqualifiers(
     cfg: QuantConfig,
     *,
     bfsi_peer_median_pcr: float | None = None,
+    bfsi_peer_median_pcr_by_subsector: dict[str, float] | None = None,
 ) -> DisqualifierResult:
     if company.is_bfsi:
         return evaluate_bfsi_disqualifiers(
             company,
             cfg.bfsi_disqualifiers,
             peer_median_pcr=bfsi_peer_median_pcr,
+            peer_median_pcr_by_subsector=bfsi_peer_median_pcr_by_subsector,
+            guard=guard,
         )
     return evaluate_non_bfsi_disqualifiers(company, guard, cfg.non_bfsi_disqualifiers)

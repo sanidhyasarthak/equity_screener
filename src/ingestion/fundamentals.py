@@ -10,7 +10,8 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from src.config import PipelineSettings
-from src.ingestion.corp_actions import load_corp_actions_for_universe
+from src.ingestion.corp_actions import AuditorFlags, load_corp_actions_for_universe
+from src.ingestion.exchange_filings import ExchangeFilingsClient
 from src.ingestion.tapetide_client import (
     TapetideClient,
     TapetideSubscriptionRequiredError,
@@ -35,6 +36,7 @@ class AnnualFinancialPeriod(BaseModel):
     receivable_days: float | None = None
     roce_pct: float | None = None
     roe_pct: float | None = None
+    basic_eps: float | None = None
     diluted_eps: float | None = None
     basic_shares: float | None = None
     diluted_shares: float | None = None
@@ -57,13 +59,6 @@ class LenderPeriodMetrics(BaseModel):
     diluted_eps: float | None = None
 
 
-class AuditorFlags(BaseModel):
-    qualified_opinion: bool = False
-    auditor_resigned: bool = False
-    going_concern_doubt: bool = False
-    notes: str = ""
-
-
 class CompanyFundamentals(BaseModel):
     ticker: str
     sector: str = "UNKNOWN"
@@ -79,13 +74,73 @@ class CompanyFundamentals(BaseModel):
     equity_raises_3y: int = 0
     promoter_holding_pct: float | None = None
     promoter_pledge_pct: float | None = None
+    max_abs_daily_return_pct: float | None = None
     auditor_flags: AuditorFlags = Field(default_factory=AuditorFlags)
     consolidated_periods: list[AnnualFinancialPeriod] = Field(default_factory=list)
     standalone_periods: list[AnnualFinancialPeriod] = Field(default_factory=list)
+    quarterly_periods: list[AnnualFinancialPeriod] = Field(default_factory=list)
+    ttm_period: AnnualFinancialPeriod | None = None
     lender_periods: list[LenderPeriodMetrics] = Field(default_factory=list)
 
 
 _MONTH_LABEL_RE = re.compile(r"^([A-Za-z]{3,9})\s+(\d{4})$")
+_FLOW_FIELDS = ("revenue", "ebitda", "pat", "cfo", "capex", "diluted_eps", "basic_eps")
+_STOCK_FIELDS = (
+    "debt",
+    "cash",
+    "equity",
+    "gross_block",
+    "cwip",
+    "receivables",
+    "receivable_days",
+    "basic_shares",
+    "diluted_shares",
+)
+_MONETARY_XBRL_FIELDS = frozenset(
+    {
+        "revenue",
+        "ebitda",
+        "pat",
+        "cfo",
+        "capex",
+        "debt",
+        "cash",
+        "equity",
+        "gross_block",
+        "cwip",
+        "receivables",
+    }
+)
+_ROUNDING_SCALE_TO_CR: dict[str, float] = {
+    "crore": 1.0,
+    "crores": 1.0,
+    "million": 0.1,
+    "millions": 0.1,
+    "lakh": 0.01,
+    "lakhs": 0.01,
+    "thousand": 0.0001,
+    "thousands": 0.0001,
+    "rupee": 1e-7,
+    "rupees": 1e-7,
+    "actual": 1e-7,
+    "actuals": 1e-7,
+}
+_AUDITOR_OPINION_TAGS = frozenset(
+    {
+        "natureofauditreport",
+        "typeofauditopinion",
+        "opiniononfinancialstatements",
+        "auditorsremarks",
+        "materialuncertaintyrelatedtogoingconcern",
+        "auditorsreportremarks",
+    }
+)
+_XBRL_QUALIFIED_RE = re.compile(r"(qualified|adverse|disclaimer|modified)", re.IGNORECASE)
+_XBRL_UNMODIFIED_RE = re.compile(
+    r"(unmodified|unqualified|without\s+qualification|no\s+qualification)", re.IGNORECASE
+)
+_XBRL_GOING_CONCERN_RE = re.compile(r"going\s+concern", re.IGNORECASE)
+_XBRL_GOING_CONCERN_NEG_RE = re.compile(r"no\s+material\s+uncertainty", re.IGNORECASE)
 
 
 def _parse_period_end(label: str) -> date | None:
@@ -131,7 +186,28 @@ _SECTION_LINE_MAPPINGS: dict[str, list[tuple[tuple[str, ...], str]]] = {
         (("sales", "revenue from operations", "revenue"), "revenue"),
         (("operating profit", "ebitda"), "ebitda"),
         (("net profit", "profit after tax", "pat"), "pat"),
-        (("diluted eps", "eps in rs", "eps"), "diluted_eps"),
+        (("diluted eps", "diluted earnings per share"), "diluted_eps"),
+        (("basic eps", "eps in rs", "eps"), "basic_eps"),
+        (("number of equity shares", "basic shares", "equity shares"), "basic_shares"),
+        (("diluted shares", "weighted average diluted shares"), "diluted_shares"),
+    ],
+    "quarters": [
+        (("sales", "revenue from operations", "revenue"), "revenue"),
+        (("operating profit", "ebitda"), "ebitda"),
+        (("net profit", "profit after tax", "pat"), "pat"),
+        (("diluted eps", "diluted earnings per share"), "diluted_eps"),
+        (("basic eps", "eps in rs", "eps"), "basic_eps"),
+        (("number of equity shares", "basic shares", "equity shares"), "basic_shares"),
+        (("diluted shares", "weighted average diluted shares"), "diluted_shares"),
+    ],
+    "quarterly_results": [
+        (("sales", "revenue from operations", "revenue"), "revenue"),
+        (("operating profit", "ebitda"), "ebitda"),
+        (("net profit", "profit after tax", "pat"), "pat"),
+        (("diluted eps", "diluted earnings per share"), "diluted_eps"),
+        (("basic eps", "eps in rs", "eps"), "basic_eps"),
+        (("number of equity shares", "basic shares", "equity shares"), "basic_shares"),
+        (("diluted shares", "weighted average diluted shares"), "diluted_shares"),
     ],
     "balance_sheet": [
         (("borrowings", "total debt", "debt"), "debt"),
@@ -142,6 +218,8 @@ _SECTION_LINE_MAPPINGS: dict[str, list[tuple[tuple[str, ...], str]]] = {
         (("gross block", "fixed assets"), "gross_block"),
         (("cwip", "capital work in progress"), "cwip"),
         (("trade receivables", "receivables", "debtors"), "receivables"),
+        (("number of equity shares", "basic shares", "equity shares"), "basic_shares"),
+        (("diluted shares", "weighted average diluted shares"), "diluted_shares"),
     ],
     "cash_flow": [
         (
@@ -163,6 +241,47 @@ _SECTION_LINE_MAPPINGS: dict[str, list[tuple[tuple[str, ...], str]]] = {
 }
 
 
+def synthesize_ttm_period(
+    quarterly_periods: list[AnnualFinancialPeriod],
+    annual_periods: list[AnnualFinancialPeriod],
+) -> AnnualFinancialPeriod | None:
+    if len(quarterly_periods) < 4:
+        return None
+    q_sorted = sorted(
+        quarterly_periods, key=lambda p: _period_sort_key(p.period_label, p.period_end)
+    )
+    window = q_sorted[-4:]
+    latest_q = window[-1]
+    a_sorted = sorted(annual_periods, key=lambda p: _period_sort_key(p.period_label, p.period_end))
+    latest_a = a_sorted[-1] if a_sorted else None
+
+    data: dict[str, Any] = {
+        "period_label": "TTM",
+        "period_end": latest_q.period_end or (latest_a.period_end if latest_a else None),
+    }
+    for field in _FLOW_FIELDS:
+        vals = [getattr(p, field) for p in window]
+        if all(v is not None for v in vals):
+            data[field] = sum(float(v) for v in vals)
+        elif (
+            latest_a is not None
+            and getattr(latest_a, field) is not None
+            and field in {"cfo", "capex"}
+        ):
+            data[field] = getattr(latest_a, field)
+
+    for field in _STOCK_FIELDS:
+        val = getattr(latest_q, field)
+        if val is None and latest_a is not None:
+            val = getattr(latest_a, field)
+        if val is not None:
+            data[field] = val
+
+    if len(data) <= 2:
+        return None
+    return AnnualFinancialPeriod.model_validate(data)
+
+
 def parse_tapetide_financials(payload: dict[str, Any]) -> list[AnnualFinancialPeriod]:
     sections = payload.get("data")
     if not isinstance(sections, list):
@@ -175,6 +294,8 @@ def parse_tapetide_financials(payload: dict[str, Any]) -> list[AnnualFinancialPe
         if not isinstance(sec_entry, dict):
             continue
         sec_name = str(sec_entry.get("section") or "").strip().lower()
+        if sec_name in {"quarters", "quarterly_results"}:
+            continue
         mapping = _SECTION_LINE_MAPPINGS.get(sec_name)
         if not mapping:
             continue
@@ -213,6 +334,63 @@ def parse_tapetide_financials(payload: dict[str, Any]) -> list[AnnualFinancialPe
     periods = [AnnualFinancialPeriod.model_validate(data) for data in by_period.values()]
     periods.sort(key=lambda p: _period_sort_key(p.period_label, p.period_end))
     return periods
+
+
+def parse_tapetide_ttm_and_quarters(
+    payload: dict[str, Any],
+) -> tuple[AnnualFinancialPeriod | None, list[AnnualFinancialPeriod]]:
+    sections = payload.get("data")
+    if not isinstance(sections, list):
+        return None, []
+
+    ttm_bucket: dict[str, Any] = {"period_label": "TTM", "period_end": None}
+    q_by_period: dict[str, dict[str, Any]] = {}
+
+    for sec_entry in sections:
+        if not isinstance(sec_entry, dict):
+            continue
+        sec_name = str(sec_entry.get("section") or "").strip().lower()
+        mapping = _SECTION_LINE_MAPPINGS.get(sec_name)
+        if not mapping:
+            continue
+        table = sec_entry.get("data")
+        if not isinstance(table, dict):
+            continue
+        is_quarter_section = sec_name in {"quarters", "quarterly_results"}
+        for line_name, values in table.items():
+            if not isinstance(values, dict):
+                continue
+            target_field = _match_field(str(line_name), mapping)
+            if target_field is None or target_field in {"_equity_capital", "_reserves"}:
+                continue
+            for period_label, raw_val in values.items():
+                label = str(period_label).strip()
+                if not label:
+                    continue
+                val = parse_float(raw_val, strip_percent=True)
+                if val is None:
+                    continue
+                if label.upper() == "TTM":
+                    ttm_bucket[target_field] = abs(val) if target_field == "capex" else val
+                elif is_quarter_section:
+                    q_bucket = q_by_period.setdefault(
+                        label,
+                        {"period_label": label, "period_end": _parse_period_end(label)},
+                    )
+                    q_bucket[target_field] = abs(val) if target_field == "capex" else val
+
+    quarters = [AnnualFinancialPeriod.model_validate(d) for d in q_by_period.values()]
+    quarters.sort(key=lambda p: _period_sort_key(p.period_label, p.period_end))
+
+    if len(ttm_bucket) > 2:
+        if ttm_bucket.get("period_end") is None and quarters:
+            ttm_bucket["period_end"] = quarters[-1].period_end
+        ttm_period: AnnualFinancialPeriod | None = AnnualFinancialPeriod.model_validate(ttm_bucket)
+    else:
+        annual_periods = parse_tapetide_financials(payload)
+        ttm_period = synthesize_ttm_period(quarters, annual_periods)
+
+    return ttm_period, quarters
 
 
 _LENDER_FIELD_MAP: dict[str, str] = {
@@ -293,6 +471,8 @@ _XBRL_TAG_MAP: dict[str, str] = {
     "propertyplantandequipment": "gross_block",
     "capitalworkinprogress": "cwip",
     "tradereceivables": "receivables",
+    "basicearningspershare": "basic_eps",
+    "basiceps": "basic_eps",
     "dilutedearningspershare": "diluted_eps",
     "dilutedeps": "diluted_eps",
     "numberofequityshares": "basic_shares",
@@ -301,40 +481,341 @@ _XBRL_TAG_MAP: dict[str, str] = {
 }
 
 
-def parse_financial_xbrl_xml(xml_text: str, ticker: str = "") -> AnnualFinancialPeriod:
+def parse_auditor_flags_from_xbrl(xml_text: str) -> AuditorFlags:
     root = ET.fromstring(xml_text)
-    period_label = ""
-    period_end: date | None = None
-    values: dict[str, float] = {}
+    qualified = False
+    going_concern = False
+    notes: list[str] = []
 
     for elem in root.iter():
         tag = strip_xml_ns(elem.tag).lower()
+        if tag not in _AUDITOR_OPINION_TAGS:
+            continue
         text = (elem.text or "").strip()
         if not text:
             continue
-        if tag in {"periodenddate", "dateofendofreportingperiod", "enddate"} and period_end is None:
-            period_end = _parse_period_end(text)
-            if not period_label:
-                period_label = text
+        if _XBRL_QUALIFIED_RE.search(text) and not _XBRL_UNMODIFIED_RE.search(text):
+            qualified = True
+            notes.append(text[:120])
+        if _XBRL_GOING_CONCERN_RE.search(text) and not _XBRL_GOING_CONCERN_NEG_RE.search(text):
+            going_concern = True
+            notes.append(text[:120])
+
+    return AuditorFlags(
+        qualified_opinion=qualified,
+        auditor_resigned=False,
+        going_concern_doubt=going_concern,
+        notes="; ".join(dict.fromkeys(notes))[:400],
+    )
+
+
+def _parse_xbrl_contexts(
+    root: ET.Element,
+) -> dict[str, dict[str, Any]]:
+    contexts: dict[str, dict[str, Any]] = {}
+    for elem in root.iter():
+        if strip_xml_ns(elem.tag).lower() != "context":
             continue
+        ctx_id = (elem.attrib.get("id") or "").strip()
+        if not ctx_id:
+            continue
+        start_dt: date | None = None
+        end_dt: date | None = None
+        instant_dt: date | None = None
+        basis_hint: str | None = None
+        for sub in elem.iter():
+            stag = strip_xml_ns(sub.tag).lower()
+            stext = (sub.text or "").strip()
+            if not stext:
+                continue
+            if stag == "startdate":
+                start_dt = _parse_period_end(stext)
+            elif stag == "enddate":
+                end_dt = _parse_period_end(stext)
+            elif stag == "instant":
+                instant_dt = _parse_period_end(stext)
+            elif stag in {"explicitmember", "typedmember"}:
+                low = stext.lower()
+                if "consolidated" in low:
+                    basis_hint = "CONSOLIDATED"
+                elif "standalone" in low:
+                    basis_hint = "STANDALONE"
+        duration_days = (end_dt - start_dt).days if start_dt and end_dt else None
+        contexts[ctx_id] = {
+            "start_date": start_dt,
+            "end_date": end_dt,
+            "instant": instant_dt,
+            "duration_days": duration_days,
+            "basis": basis_hint,
+        }
+    return contexts
+
+
+def _parse_xbrl_units(root: ET.Element) -> dict[str, str]:
+    units: dict[str, str] = {}
+    for elem in root.iter():
+        if strip_xml_ns(elem.tag).lower() != "unit":
+            continue
+        unit_id = (elem.attrib.get("id") or "").strip()
+        if not unit_id:
+            continue
+        measure_text = ""
+        for sub in elem.iter():
+            if strip_xml_ns(sub.tag).lower() == "measure" and (sub.text or "").strip():
+                measure_text = (sub.text or "").strip().lower()
+                break
+        units[unit_id] = measure_text
+    return units
+
+
+def _resolve_rounding_scale(root: ET.Element) -> float | None:
+    for elem in root.iter():
+        tag = strip_xml_ns(elem.tag).lower()
+        if tag in {
+            "levelofroundingusedinfinancialstatements",
+            "levelofroundingusedinfinancialstatement",
+            "roundingunit",
+        }:
+            text = (elem.text or "").strip().lower()
+            for token, factor in _ROUNDING_SCALE_TO_CR.items():
+                if token in text:
+                    return factor
+    return None
+
+
+def _monetary_multiplier(
+    unit_ref: str, units: dict[str, str], rounding_scale: float | None
+) -> float:
+    if rounding_scale is not None:
+        return rounding_scale
+    measure = units.get(unit_ref, "")
+    if "inr" in measure and "shares" not in measure:
+        return 1e-7
+    return 1.0
+
+
+def parse_financial_xbrl_periods(
+    xml_text: str, ticker: str = ""
+) -> tuple[list[AnnualFinancialPeriod], list[AnnualFinancialPeriod], str, AuditorFlags]:
+    root = ET.fromstring(xml_text)
+    contexts = _parse_xbrl_contexts(root)
+    units = _parse_xbrl_units(root)
+    rounding_scale = _resolve_rounding_scale(root)
+    auditor_flags = parse_auditor_flags_from_xbrl(xml_text)
+
+    explicit_basis = ""
+    fallback_period_end: date | None = None
+    fallback_label = ""
+    duration_buckets: dict[tuple[date | str, bool], dict[str, Any]] = {}
+    instant_buckets: dict[date, dict[str, Any]] = {}
+    seen_basis_hints: set[str] = set()
+
+    for elem in root.iter():
+        tag = strip_xml_ns(elem.tag).lower()
+        if tag in {"context", "unit", "schemaref", "period", "startdate", "enddate", "instant"}:
+            continue
+        text = (elem.text or "").strip()
+        if not text:
+            continue
+        if tag == "natureofreportstandaloneconsolidated":
+            low = text.lower()
+            if "consol" in low:
+                explicit_basis = "CONSOLIDATED"
+            elif "stand" in low:
+                explicit_basis = "STANDALONE"
+            continue
+        if (
+            tag in {"periodenddate", "dateofendofreportingperiod", "enddate"}
+            and fallback_period_end is None
+        ):
+            fallback_period_end = _parse_period_end(text)
+            if not fallback_label:
+                fallback_label = text
+            continue
+
         target = _XBRL_TAG_MAP.get(tag)
         if target is None:
             continue
         val = parse_float(text, strip_percent=True)
         if val is None:
             continue
+        unit_ref = (elem.attrib.get("unitRef") or "").strip()
+        if target in _MONETARY_XBRL_FIELDS:
+            val *= _monetary_multiplier(unit_ref, units, rounding_scale)
         if target == "capex":
             val = abs(val)
-        values[target] = val
 
-    if not period_label:
-        period_label = period_end.isoformat() if period_end else (ticker or "UNKNOWN")
+        ctx_ref = (elem.attrib.get("contextRef") or "").strip()
+        ctx = contexts.get(ctx_ref)
+        if ctx and ctx.get("basis"):
+            seen_basis_hints.add(str(ctx["basis"]))
 
-    return AnnualFinancialPeriod(
-        period_label=period_label,
-        period_end=period_end,
-        **values,
+        if ctx and ctx.get("instant") is not None and ctx.get("end_date") is None:
+            inst: date = ctx["instant"]
+            bucket = instant_buckets.setdefault(inst, {})
+            bucket[target] = val
+        elif ctx and ctx.get("end_date") is not None:
+            end_dt: date = ctx["end_date"]
+            dur = ctx.get("duration_days")
+            is_q = dur is not None and 45 <= dur <= 135
+            key: tuple[date | str, bool] = (end_dt, is_q)
+            bucket = duration_buckets.setdefault(
+                key, {"period_label": end_dt.isoformat(), "period_end": end_dt}
+            )
+            bucket[target] = val
+        else:
+            key = ("__fallback__", False)
+            bucket = duration_buckets.setdefault(key, {})
+            bucket[target] = val
+
+    fallback_key: tuple[date | str, bool] = ("__fallback__", False)
+    if fallback_key in duration_buckets:
+        fb = duration_buckets.pop(fallback_key)
+        label = fallback_label or (
+            fallback_period_end.isoformat() if fallback_period_end else (ticker or "UNKNOWN")
+        )
+        fb.setdefault("period_label", label)
+        fb.setdefault("period_end", fallback_period_end)
+        fb_key: tuple[date | str, bool] = (
+            fallback_period_end if fallback_period_end is not None else label,
+            False,
+        )
+        existing = duration_buckets.setdefault(fb_key, {})
+        for k, v in fb.items():
+            existing.setdefault(k, v)
+
+    annual_periods: list[AnnualFinancialPeriod] = []
+    quarterly_periods: list[AnnualFinancialPeriod] = []
+    for (_raw_key, is_q), bucket in duration_buckets.items():
+        p_end = bucket.get("period_end")
+        if isinstance(p_end, date) and p_end in instant_buckets:
+            for field, val in instant_buckets[p_end].items():
+                bucket.setdefault(field, val)
+        if not bucket.get("period_label"):
+            bucket["period_label"] = (
+                p_end.isoformat() if isinstance(p_end, date) else (ticker or "UNKNOWN")
+            )
+        model = AnnualFinancialPeriod.model_validate(bucket)
+        if is_q:
+            quarterly_periods.append(model)
+        else:
+            annual_periods.append(model)
+
+    if not annual_periods and not quarterly_periods and instant_buckets:
+        for inst, vals in instant_buckets.items():
+            annual_periods.append(
+                AnnualFinancialPeriod.model_validate(
+                    {"period_label": inst.isoformat(), "period_end": inst, **vals}
+                )
+            )
+    elif annual_periods or quarterly_periods:
+        attached_dates = {
+            p.period_end for p in (*annual_periods, *quarterly_periods) if p.period_end is not None
+        }
+        for inst, vals in instant_buckets.items():
+            if inst not in attached_dates:
+                annual_periods.append(
+                    AnnualFinancialPeriod.model_validate(
+                        {"period_label": inst.isoformat(), "period_end": inst, **vals}
+                    )
+                )
+
+    annual_periods.sort(key=lambda p: _period_sort_key(p.period_label, p.period_end))
+    quarterly_periods.sort(key=lambda p: _period_sort_key(p.period_label, p.period_end))
+
+    if explicit_basis:
+        basis = explicit_basis
+    elif "CONSOLIDATED" in seen_basis_hints:
+        basis = "CONSOLIDATED"
+    elif "STANDALONE" in seen_basis_hints:
+        basis = "STANDALONE"
+    else:
+        basis = "CONSOLIDATED"
+
+    return annual_periods, quarterly_periods, basis, auditor_flags
+
+
+def parse_financial_xbrl_xml(xml_text: str, ticker: str = "") -> AnnualFinancialPeriod:
+    annual, quarterly, _basis, _flags = parse_financial_xbrl_periods(xml_text, ticker=ticker)
+    if annual:
+        return annual[-1]
+    if quarterly:
+        return quarterly[-1]
+    return AnnualFinancialPeriod(period_label=ticker or "UNKNOWN")
+
+
+def _merge_auditor_flags(base: AuditorFlags, extra: AuditorFlags) -> AuditorFlags:
+    notes = "; ".join(n for n in (base.notes.strip(), extra.notes.strip()) if n)
+    return AuditorFlags(
+        qualified_opinion=base.qualified_opinion or extra.qualified_opinion,
+        auditor_resigned=base.auditor_resigned or extra.auditor_resigned,
+        going_concern_doubt=base.going_concern_doubt or extra.going_concern_doubt,
+        notes=notes[:400],
     )
+
+
+def _merge_xbrl_into_map(
+    out: dict[str, CompanyFundamentals],
+    ticker: str,
+    xml_text: str,
+    *,
+    filename_hint: str = "",
+) -> None:
+    annual, quarterly, detected_basis, xbrl_flags = parse_financial_xbrl_periods(
+        xml_text, ticker=ticker
+    )
+    hint_upper = filename_hint.upper()
+    is_standalone = "STANDALONE" in hint_upper or (
+        "CONSOL" not in hint_upper and detected_basis == "STANDALONE"
+    )
+    if ticker in out:
+        existing = out[ticker]
+        merged_flags = _merge_auditor_flags(existing.auditor_flags, xbrl_flags)
+        merged_q = [*existing.quarterly_periods, *quarterly]
+        if is_standalone:
+            updated_stand = [*existing.standalone_periods, *annual]
+            ttm = existing.ttm_period or synthesize_ttm_period(
+                merged_q, existing.consolidated_periods or updated_stand
+            )
+            out[ticker] = existing.model_copy(
+                update={
+                    "standalone_periods": updated_stand,
+                    "quarterly_periods": merged_q,
+                    "ttm_period": ttm,
+                    "auditor_flags": merged_flags,
+                }
+            )
+        else:
+            updated_consol = [*existing.consolidated_periods, *annual]
+            ttm = existing.ttm_period or synthesize_ttm_period(merged_q, updated_consol)
+            out[ticker] = existing.model_copy(
+                update={
+                    "consolidated_periods": updated_consol,
+                    "quarterly_periods": merged_q,
+                    "ttm_period": ttm,
+                    "has_subsidiaries": True,
+                    "auditor_flags": merged_flags,
+                }
+            )
+    else:
+        ttm = synthesize_ttm_period(quarterly, annual)
+        if is_standalone:
+            out[ticker] = CompanyFundamentals(
+                ticker=ticker,
+                standalone_periods=annual,
+                quarterly_periods=quarterly,
+                ttm_period=ttm,
+                auditor_flags=xbrl_flags,
+            )
+        else:
+            out[ticker] = CompanyFundamentals(
+                ticker=ticker,
+                has_subsidiaries=True,
+                consolidated_periods=annual,
+                quarterly_periods=quarterly,
+                ttm_period=ttm,
+                auditor_flags=xbrl_flags,
+            )
 
 
 def load_fundamentals_from_local(local_dir: Path) -> dict[str, CompanyFundamentals]:
@@ -364,31 +845,23 @@ def load_fundamentals_from_local(local_dir: Path) -> dict[str, CompanyFundamenta
                 comp = CompanyFundamentals.model_validate(raw)
                 out[comp.ticker.upper()] = comp
 
+    screener_dir = local_dir / "screener"
+    if screener_dir.is_dir():
+        from src.ingestion.screener_adapter import load_screener_dir
+
+        out.update(load_screener_dir(screener_dir))
+
     xbrl_dir = local_dir / "xbrl"
     if xbrl_dir.is_dir():
         for path in sorted(xbrl_dir.glob("*.xml")):
             stem = path.stem.upper()
             ticker = stem.split("_")[0]
-            period = parse_financial_xbrl_xml(path.read_text(encoding="utf-8"), ticker=ticker)
-            if ticker in out:
-                existing = out[ticker]
-                if "STANDALONE" in stem:
-                    updated = [*existing.standalone_periods, period]
-                    out[ticker] = existing.model_copy(update={"standalone_periods": updated})
-                else:
-                    updated = [*existing.consolidated_periods, period]
-                    out[ticker] = existing.model_copy(
-                        update={"consolidated_periods": updated, "has_subsidiaries": True}
-                    )
-            else:
-                if "STANDALONE" in stem:
-                    out[ticker] = CompanyFundamentals(ticker=ticker, standalone_periods=[period])
-                else:
-                    out[ticker] = CompanyFundamentals(
-                        ticker=ticker,
-                        has_subsidiaries=True,
-                        consolidated_periods=[period],
-                    )
+            _merge_xbrl_into_map(
+                out,
+                ticker,
+                path.read_text(encoding="utf-8"),
+                filename_hint=stem,
+            )
 
     return out
 
@@ -414,7 +887,43 @@ def _merge_corp_actions_into_company(
             updates["promoter_holding_pct"] = shp.promoter_holding_pct
         if company.promoter_pledge_pct is None and shp.promoter_pledge_pct is not None:
             updates["promoter_pledge_pct"] = shp.promoter_pledge_pct
+    ca_flags = getattr(ca_summary, "auditor_flags", None)
+    if isinstance(ca_flags, AuditorFlags):
+        merged = _merge_auditor_flags(company.auditor_flags, ca_flags)
+        if merged != company.auditor_flags:
+            updates["auditor_flags"] = merged
     return company.model_copy(update=updates) if updates else company
+
+
+def _extract_payload_meta_float(payload: dict[str, Any], keys: tuple[str, ...]) -> float | None:
+    sources: list[dict[str, Any]] = [payload]
+    for container_key in ("meta", "profile", "summary"):
+        sub = payload.get(container_key)
+        if isinstance(sub, dict):
+            sources.append(sub)
+    for src in sources:
+        lower = {str(k).strip().lower(): v for k, v in src.items()}
+        for key in keys:
+            if key in lower:
+                val = parse_float(lower[key], strip_percent=True)
+                if val is not None:
+                    return val
+    return None
+
+
+def _compute_max_abs_daily_return_pct(bars: list[Any]) -> float | None:
+    ordered = sorted(bars, key=lambda b: b.trade_date)
+    max_move: float | None = None
+    prev_close: float | None = None
+    for bar in ordered:
+        px = bar.raw_close if bar.raw_close is not None and bar.raw_close > 0 else bar.close
+        if px is None or px <= 0:
+            continue
+        if prev_close is not None and prev_close > 0:
+            move = abs((px - prev_close) / prev_close) * 100.0
+            max_move = move if max_move is None else max(max_move, move)
+        prev_close = px
+    return max_move
 
 
 def load_fundamentals_for_universe(
@@ -424,7 +933,9 @@ def load_fundamentals_for_universe(
     as_of_date: date,
     settings: PipelineSettings,
     tapetide_client: TapetideClient | None = None,
+    exchange_client: ExchangeFilingsClient | None = None,
     local_dir: Path | None = None,
+    cache_dir: Path | None = None,
 ) -> tuple[list[CompanyFundamentals], list[str]]:
     notes: list[str] = []
     local_map: dict[str, CompanyFundamentals] = {}
@@ -438,7 +949,9 @@ def load_fundamentals_for_universe(
         as_of_date=as_of_date,
         lookback_months=settings.quant.demerger_lookback_months,
         tapetide_client=tapetide_client,
+        exchange_client=exchange_client,
         local_dir=local_dir,
+        cache_dir=cache_dir,
     )
     notes.extend(ca_notes)
 
@@ -459,12 +972,18 @@ def load_fundamentals_for_universe(
                     ticker, basis="consolidated", periods=10, as_of=as_of_date
                 )
                 consol_periods = parse_tapetide_financials(consol_payload)
+                ttm_period, quarterly_periods = parse_tapetide_ttm_and_quarters(consol_payload)
                 standalone_periods: list[AnnualFinancialPeriod] = []
+                stand_payload: dict[str, Any] = {}
                 try:
                     stand_payload = tapetide_client.get_financials(
                         ticker, basis="standalone", periods=10, as_of=as_of_date
                     )
                     standalone_periods = parse_tapetide_financials(stand_payload)
+                    if ttm_period is None and not consol_periods:
+                        ttm_period, quarterly_periods = parse_tapetide_ttm_and_quarters(
+                            stand_payload
+                        )
                 except TapetideSubscriptionRequiredError:
                     raise
                 except Exception as exc:
@@ -480,6 +999,43 @@ def load_fundamentals_for_universe(
                     except Exception as exc:
                         notes.append(f"LENDER_METRICS_MISS:{ticker}:{exc}")
 
+                cmp_val = _extract_payload_meta_float(
+                    consol_payload, ("cmp", "current_price", "price")
+                ) or _extract_payload_meta_float(stand_payload, ("cmp", "current_price", "price"))
+                basic_mcap_cr = _extract_payload_meta_float(
+                    consol_payload, ("basic_mcap_cr", "market_cap_cr", "market_cap")
+                ) or _extract_payload_meta_float(
+                    stand_payload, ("basic_mcap_cr", "market_cap_cr", "market_cap")
+                )
+                basic_shares = _extract_payload_meta_float(
+                    consol_payload, ("basic_shares", "total_shares", "equity_shares")
+                ) or _extract_payload_meta_float(
+                    stand_payload, ("basic_shares", "total_shares", "equity_shares")
+                )
+                pending_conv = (
+                    _extract_payload_meta_float(
+                        consol_payload, ("pending_convertible_shares", "pending_dilution_shares")
+                    )
+                    or 0.0
+                )
+                max_daily_ret: float | None = None
+                try:
+                    bars = tapetide_client.get_price_history(ticker, days=60, interval="daily")
+                    if bars:
+                        latest_bar = max(bars, key=lambda b: b.trade_date)
+                        bar_px = (
+                            latest_bar.raw_close
+                            if latest_bar.raw_close is not None and latest_bar.raw_close > 0
+                            else latest_bar.close
+                        )
+                        if cmp_val is None and bar_px is not None and bar_px > 0:
+                            cmp_val = bar_px
+                        max_daily_ret = _compute_max_abs_daily_return_pct(bars)
+                except TapetideSubscriptionRequiredError:
+                    raise
+                except Exception as exc:
+                    notes.append(f"PRICE_HISTORY_MISS:{ticker}:{exc}")
+
                 comp = CompanyFundamentals(
                     ticker=ticker,
                     sector=str(row.get("sector") or "UNKNOWN"),
@@ -488,8 +1044,15 @@ def load_fundamentals_for_universe(
                     is_demerger_queue=bool(row.get("is_demerger_queue", False)),
                     in_portfolio=bool(row.get("in_portfolio", False)),
                     has_subsidiaries=bool(consol_periods),
+                    cmp=cmp_val,
+                    basic_mcap_cr=basic_mcap_cr,
+                    basic_shares=basic_shares,
+                    pending_convertible_shares=pending_conv,
+                    max_abs_daily_return_pct=max_daily_ret,
                     consolidated_periods=consol_periods,
                     standalone_periods=standalone_periods,
+                    quarterly_periods=quarterly_periods,
+                    ttm_period=ttm_period,
                     lender_periods=lender_periods,
                 )
             except TapetideSubscriptionRequiredError as exc:
@@ -522,11 +1085,52 @@ def load_fundamentals_for_universe(
                 }
             )
 
+        if comp is None and exchange_client is not None and cache_dir is not None:
+            try:
+                xml_text = exchange_client.fetch_financial_xbrl(
+                    ticker, cache_dir, consolidated=True
+                )
+                if xml_text:
+                    temp_map: dict[str, CompanyFundamentals] = {}
+                    _merge_xbrl_into_map(temp_map, ticker, xml_text, filename_hint="CONSOLIDATED")
+                    fetched = temp_map.get(ticker)
+                    if fetched is not None:
+                        comp = fetched.model_copy(
+                            update={
+                                "sector": str(row.get("sector") or "UNKNOWN"),
+                                "value_chain_theme": str(
+                                    row.get("value_chain_theme") or "UNCLASSIFIED"
+                                ),
+                                "is_bfsi": bool(row.get("is_bfsi", False)),
+                                "is_demerger_queue": bool(row.get("is_demerger_queue", False)),
+                                "in_portfolio": bool(row.get("in_portfolio", False)),
+                            }
+                        )
+            except Exception as exc:
+                notes.append(f"EXCHANGE_FIN_XBRL_MISS:{ticker}:{exc}")
+
         if comp is None:
             notes.append(f"MISSING_FUNDAMENTALS:{ticker}")
             continue
 
         comp = _merge_corp_actions_into_company(comp, ca_map.get(ticker))
+        derived_updates: dict[str, Any] = {}
+        if comp.basic_shares is None:
+            latest_src = comp.consolidated_periods or comp.standalone_periods
+            if latest_src and latest_src[-1].basic_shares and latest_src[-1].basic_shares > 0:
+                derived_updates["basic_shares"] = latest_src[-1].basic_shares
+        final_shares = derived_updates.get("basic_shares", comp.basic_shares)
+        if (
+            comp.basic_mcap_cr is None
+            and final_shares
+            and final_shares > 0
+            and comp.cmp
+            and comp.cmp > 0
+        ):
+            derived_updates["basic_mcap_cr"] = (final_shares * comp.cmp) / 1e7
+        if derived_updates:
+            comp = comp.model_copy(update=derived_updates)
+
         companies.append(comp)
 
     return companies, notes

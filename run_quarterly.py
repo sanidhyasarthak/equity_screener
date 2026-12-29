@@ -192,7 +192,15 @@ def _render_quant_summary(
     stats.add_row("Subsidiary Divergence Flags", str(summary["subsidiary_divergence_count"]))
     stats.add_row("Governance Dilution Flags", str(summary["governance_dilution_count"]))
     stats.add_row("CWIP ROCE Exempt", str(summary["cwip_roce_exempt_count"]))
+    stats.add_row("Missing Forensic Coverage", str(summary["missing_forensic_coverage_count"]))
     console.print(stats)
+
+    if summary["freeze_warnings"]:
+        fw_table = Table(title="Freeze Warnings")
+        fw_table.add_column("Warning", style="yellow")
+        for warning in summary["freeze_warnings"]:
+            fw_table.add_row(warning)
+        console.print(fw_table)
 
     if summary["provider_notes"]:
         notes_table = Table(title="Quant Provider Notes")
@@ -222,6 +230,7 @@ def _render_quant_summary(
     conn = get_connection(db_path)
     try:
         shortlisted = load_quant_metrics(conn, result.quarter_id, only_selected=True)
+        all_rows = load_quant_metrics(conn, result.quarter_id)
     finally:
         conn.close()
 
@@ -248,6 +257,25 @@ def _render_quant_summary(
             row["selection_reason"],
         )
     console.print(top)
+
+    demerger_rows = [r for r in all_rows if r["is_demerger_queue"]]
+    if demerger_rows:
+        dq_table = Table(title=f"Demerger Side-Queue ({len(demerger_rows)} tickers)")
+        dq_table.add_column("SQ Rank", justify="right")
+        dq_table.add_column("Ticker", style="magenta")
+        dq_table.add_column("Sector")
+        dq_table.add_column("Disq", justify="center")
+        dq_table.add_column("Score", justify="right")
+        for row in demerger_rows[:15]:
+            score = row["blended_rank_score"]
+            dq_table.add_row(
+                str(row["side_queue_rank"]) if row["side_queue_rank"] is not None else "-",
+                row["ticker"],
+                row["sector"],
+                "Y" if row["disqualified"] else "N",
+                f"{score:.2f}" if score is not None else "-",
+            )
+        console.print(dq_table)
 
 
 def parse_args() -> argparse.Namespace:
