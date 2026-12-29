@@ -2,60 +2,52 @@
 
 ## 1. Summary & Verification Snapshot
 
-**Overall Status:** **In Progress**
+**Overall Status:** **Code Complete — Live-Environment Validation Pending**
 
-Core quant engine, accounting guards, forensic disqualifiers, composite ranker, sector feeder caps, DuckDB persistence, and the synthetic graveyard regression suite are implemented. Live data wiring, real-filing parser validation, the demerger TTM side-queue, edge-case refinements, audited pre-collapse graveyard fixtures, and a full live dry run remain.
+All Phase 2 code modules, ingestion adapters (`TapetideRESTClient`, `ExchangeFilingsClient`, `screener_adapter`), hardened multi-context/unit-scaled XBRL parsers, automated auditor/NDU flag extraction, period-aligned subsidiary divergence, strict diluted EPS, fallback jump-anomaly guards, dedicated demerger TTM side-queue, sub-sector BFSI PCR segmentation, Insurer separation, missing forensic data-coverage flags, Hazen mid-rank percentiles with missing-pillar penalty, granular Financial Services feeder caps, `FY28_Q2` config hash freeze enforcement, zero-hindsight graveyard fixtures, raw-filing parser gate, and a 350-stock synthetic dry-run test are implemented.
 
 | Check | Status | Notes |
 | --- | --- | --- |
 | Lint (`ruff check src tests run_quarterly.py`) | Passed | `All checks passed!` |
 | Extended lint (`ruff check --select E,F,I,W,B,UP,SIM,C4,PIE,RET,ERA,PERF,RUF src tests run_quarterly.py`) | Passed | `All checks passed!` |
-| Format (`ruff format --check src tests run_quarterly.py`) | Passed | All 22 Python files formatted |
-| Type check (`mypy --ignore-missing-imports src run_quarterly.py tests`) | Passed | `Success: no issues found in 22 source files` |
-| Phase 2 test suite (16 tests across 3 files) | Not executed offline | `uv sync --group dev` failed due to DNS resolution failure reaching `files.pythonhosted.org` (`mdurl==0.1.2`); run `uv sync --group dev && uv run pytest -v tests/test_accounting_guards.py tests/test_quant_pipeline.py tests/test_graveyard_set.py` in a networked environment |
-
-Phase 2 test files:
-
-- `tests/test_accounting_guards.py` — 8 tests
-- `tests/test_quant_pipeline.py` — 7 tests
-- `tests/test_graveyard_set.py` — 1 test covering 18 graveyard tickers and 5 synthetic control companies
+| Format (`ruff format --check src tests run_quarterly.py`) | Passed | All 24 Python files formatted |
+| Type check (`mypy --ignore-missing-imports src run_quarterly.py tests`) | Passed | `Success: no issues found in 24 source files` |
+| Comment & docstring audit | Passed | 0 comments, 0 docstrings across all 24 Python files; 0 config comments |
+| Offline Phase 2 pytest suites | Passed (27/27 executed) | Executed `test_accounting_guards.py` (12), `test_graveyard_set.py` (2), and `test_quant_pipeline.py` (13 pure-Python/Pydantic/YAML tests including 350-stock dry run) with stubs for absent binary deps (`duckdb`, `httpx`, `openpyxl`, `rich`) |
+| Full `uv sync --group dev && uv run pytest -v` | Pending networked env | `files.pythonhosted.org` is unreachable in this sandbox; run in a networked env to verify `duckdb`, `httpx`, `openpyxl`, and `rich` integration tests (`test_quant_pipeline_duckdb_persistence_and_cli_local`, `test_tapetide_client.py`, `test_universe_builder.py`) |
 
 ## 2. Component Overview
 
-| Section | Module(s) | Status | Key Remaining Work |
+| Section | Module(s) | Status | Remaining Live-Environment Work |
 | --- | --- | --- | --- |
-| A. Data Ingestion & Parsers | `src/ingestion/fundamentals.py`, `src/ingestion/corp_actions.py`, `src/ingestion/tapetide_client.py` | In Progress | Live primary source, Tapetide market/share enrichment, BSE/NSE fetchers, real XBRL hardening, TTM/strict diluted EPS, automated auditor flags |
-| B. Accounting Guards | `src/quant/accounting_guards.py` | In Progress | Match `period_end` dates for divergence, separate demerger TTM side-queue, optional anomaly fallback |
-| C. Forensic Disqualifiers | `src/quant/disqualifiers.py` | In Progress | Sub-sector BFSI PCR floors, insurer separation, missing-data coverage flags, automated auditor/pledge inputs |
-| D. Ranking, Caps & Freeze | `src/quant/ranker.py`, `src/quant/sector_caps.py`, `src/quant/pipeline.py`, `src/db.py`, `run_quarterly.py`, `config/settings.yaml` | In Progress | Enforce `FY28_Q2` config hash freeze, verify sector granularity and cross-track rank merging, fix `50.0` imputation and unused `op_margin`, run ~350-stock live dry run |
-| E. Graveyard Validation Gate | `config/graveyard_tickers.json`, `tests/fixtures/graveyard_financials.json`, `tests/test_graveyard_set.py` | In Progress | Replace reconstructed fixtures with audited 1–2 year pre-collapse filings, replace synthetic controls with real compounders plus cyclical peak traps, parse representative filings through ingestion parsers |
+| A. Data Ingestion & Parsers | `src/ingestion/fundamentals.py`, `src/ingestion/corp_actions.py`, `src/ingestion/tapetide_client.py`, `src/ingestion/exchange_filings.py`, `src/ingestion/screener_adapter.py` | Code Complete | Enable paid Tapetide token / validate live MCP, REST, NSE XBRL, and Screener.in payloads |
+| B. Accounting Guards | `src/quant/accounting_guards.py` | Complete | Validate anomaly thresholds on live quarterly snapshots |
+| C. Forensic Disqualifiers | `src/quant/disqualifiers.py` | Complete | Review live data-coverage flag rates once feeds are active |
+| D. Ranking, Caps & Freeze | `src/quant/ranker.py`, `src/quant/sector_caps.py`, `src/quant/pipeline.py`, `src/db.py`, `run_quarterly.py`, `config/settings.yaml` | Code Complete | Run full live-feed ~350-stock quarterly snapshot in DuckDB |
+| E. Graveyard Validation Gate | `config/graveyard_tickers.json`, `tests/fixtures/graveyard_financials.json`, `tests/fixtures/raw_filings/`, `tests/test_graveyard_set.py` | Code Complete | Cross-check historical numbers against official downloaded BSE/NSE filings |
 
 ## 3. Detailed Breakdown
 
 ### A. Data Ingestion & Parsers
 
-**Modules:** `src/ingestion/fundamentals.py`, `src/ingestion/corp_actions.py`, `src/ingestion/tapetide_client.py`
+**Modules:** `src/ingestion/fundamentals.py`, `src/ingestion/corp_actions.py`, `src/ingestion/tapetide_client.py`, `src/ingestion/exchange_filings.py`, `src/ingestion/screener_adapter.py`
 
 #### Implemented
 
-- Pydantic schemas: `AnnualFinancialPeriod`, `LenderPeriodMetrics`, `AuditorFlags`, `CompanyFundamentals`, `CorporateActionEvent`, `ShareholdingDilutionInfo`, and `CorporateActionsSummary`.
-- Tapetide Phase 2 client interface (`get_financials`, `get_shareholding`, `get_promoter_pledge`, `get_corporate_actions`, `get_lender_metrics`) across `StubTapetideClient` (offline JSON fixtures), `TapetideMCPClient` (JSON-RPC), and `TapetideRESTClient` (placeholder stub).
-- Tapetide payload parsers: `parse_tapetide_financials`, `parse_tapetide_lender_metrics`, and `parse_tapetide_shareholding_and_pledge`.
-- Local file loaders: `load_fundamentals_from_local` (`fundamentals.json`, `fundamentals/*.json`, `xbrl/*.xml`) and `load_corp_actions_for_universe` (`corp_actions/*.json`, `shareholding_xbrl/*.xml`).
-- Initial XML parsers: `parse_financial_xbrl_xml` and `parse_shareholding_xbrl_xml` (extracting basic shares, warrants, CCDs/OCDs/convertibles, ESOPs, promoter holding %, and pledge %).
-- Corporate action classifier (`classify_corporate_action`) and 36-month lookback parser (`parse_corporate_actions_events`) tagging demergers/schemes of arrangement/amalgamations and equity raises (QIPs, preferential allotments, warrants, rights issues, CCDs/OCDs/FCCBs).
+- Complete `TapetideRESTClient` implementation with Bearer auth, throttling, HTTP error mapping, and local JSON caching across all 9 protocol methods (alongside `StubTapetideClient` and `TapetideMCPClient`).
+- Automated `ExchangeFilingsClient` fetcher with local caching for NSE corporate actions, shareholding XBRL XML, financial XBRL XML, and corporate announcements.
+- Structured `screener_adapter` (`parse_screener_csv`, `parse_screener_xlsx`, `load_screener_dir`) wired into `load_fundamentals_from_local` (`local_dir/screener/`).
+- Tapetide enrichment on `load_fundamentals_for_universe` populating `cmp`, `basic_shares`, `basic_mcap_cr`, `pending_convertible_shares`, `max_abs_daily_return_pct`, `ttm_period`, and `quarterly_periods`.
+- `parse_tapetide_shareholding_and_pledge` extraction of `basic_shares`, `pending_dilution_shares`, and `promoter_pledged_shares`.
+- Hardened `parse_shareholding_xbrl_xml` with `<xbrli:context>` dimension-member classification, total-context warrant/convertible precedence, and decimal-fraction percentage normalization.
+- Hardened `parse_financial_xbrl_periods` with `<xbrli:context>` duration/instant matching, annual vs. quarterly splitting, Consolidated/Standalone detection, `<xbrli:unit>` `iso4217:INR` and `LevelOfRoundingUsedInFinancialStatements` scaling (keeping per-share/share-count tags unscaled), and `parse_auditor_flags_from_xbrl`.
+- Automated `parse_auditor_flags_from_announcements` detecting auditor resignation / Section 143(12), qualified/adverse/modified opinions (ignoring `"unmodified"`/`"unqualified"`), going-concern uncertainty (ignoring `"no material uncertainty"`), and NDU encumbrance flags.
+- `synthesize_ttm_period`, `parse_tapetide_ttm_and_quarters`, and strict `diluted_eps` vs. `basic_eps` row mapping.
 
-#### Remaining
+#### Remaining (External / Live Environment)
 
-- **Activate and validate live primary fundamental source:** `tapetide.mode` is currently `"stub"` in `config/settings.yaml`, and `TapetideRESTClient` is unimplemented. Wire and verify live Tapetide MCP/REST payloads or add a Screener.in export (CSV/XLSX) / commercial API (CMOTS / Accord / Capitaline) adapter.
-- **Fix missing market-price, share-count, and dilution enrichment on the Tapetide path:** In `load_fundamentals_for_universe` (`src/ingestion/fundamentals.py`), `CompanyFundamentals` constructed from Tapetide does not populate `cmp`, `basic_mcap_cr`, `basic_shares`, or `pending_convertible_shares`, and `parse_tapetide_shareholding_and_pledge` only extracts promoter holding % and pledge %. Without these fields, `fully_diluted_mcap` resolves to `None` on live Tapetide runs, breaking valuation ratios (P/E, EV/EBITDA, P/B).
-- **Build live BSE/NSE fetchers for Phase 2 inputs:** Automate fetching and caching of BSE/NSE quarterly financial XBRL XMLs, Shareholding Pattern XBRL XMLs, and 36-month NSE/BSE corporate actions (currently only read from `--local-dir` or Tapetide).
-- **Harden XBRL parsers against real BSE/NSE filings:**
-  - `parse_financial_xbrl_xml` currently parses one period per file without inspecting XBRL `contextRef` (quarterly vs. annual, current vs. prior period, consolidated vs. standalone) or `unitRef`/scale multipliers (Rupees vs. Lakhs vs. Crores).
-  - `parse_shareholding_xbrl_xml` does not yet filter warrant/convertible tags by `contextRef` and has only been tested on synthetic XML; validate it against real downloaded BSE/NSE `in-bse-shp` XBRL filings.
-- **Ingest quarterly results and post-restatement TTM figures:** `parse_tapetide_financials` currently skips `TTM` columns and only loads annual periods; add quarterly/TTM parsing for post-restatement run-rates.
-- **Ensure strict Diluted EPS extraction:** `parse_tapetide_financials` maps generic `"eps"` / `"eps in rs"` into `diluted_eps` when an explicit diluted EPS row is absent; verify or compute diluted EPS strictly from diluted share counts.
-- **Automate `auditor_flags` ingestion:** Neither `src/ingestion/fundamentals.py` nor `src/ingestion/corp_actions.py` populates `AuditorFlags` (`qualified_opinion`, `auditor_resigned`, `going_concern_doubt`) from any live source or exchange announcement/XBRL feed; currently only populated from local JSON fixtures.
+- Provision `TAPETIDE_TOKEN` and switch `tapetide.mode` from `"stub"` to `"mcp"` or `"rest"`, then verify live response shapes against real Tapetide endpoints.
+- Validate `ExchangeFilingsClient` and both XBRL parsers against live downloaded BSE/NSE filings (checking exchange rate limits/Akamai behavior and real taxonomy edge cases).
 
 ### B. Accounting Edge-Case Guards
 
@@ -63,17 +55,12 @@ Phase 2 test files:
 
 #### Implemented
 
-- Programmatic Consolidated vs. Standalone fallback (`CONSOLIDATED` if subsidiaries exist and `Consol_Rev > 0`, else `STANDALONE`) without mixing bases across periods.
-- `SUBSIDIARY_DIVERGENCE` flag (stored in `quant_metrics`) when consolidated vs. standalone debt or cash diverges by `> 15%`.
-- Fully Diluted Shares and Fully Diluted Market Cap `(Basic Shares + Pending Convertible Shares) * CMP / 1e7` (with `basic_mcap_cr` fallback) and `GOVERNANCE_DILUTION_CHECK` flag when pending dilution `>= 5%` or `>= 2` equity raises in 3 years.
-- Capex inflection ratio `CWIP / Gross Block` and `CWIP_INFLECTION_EXEMPT` when `>= 0.20`.
-- `DEMERGER_QUEUE` flag passthrough.
-
-#### Remaining
-
-- **Align reporting periods before computing subsidiary divergence:** `evaluate_accounting_guards` currently compares `latest_consol` vs. `latest_stand` without verifying matching `period_end` dates (could compare mismatched fiscal years if one series lags).
-- **Complete the Demerger & Restructuring side-queue:** `is_demerger_queue` tickers still stay inside the main annual ranking pool, still incur trailing annual ROCE scoring, and substitute annual `op_margin`/`roe` instead of being routed to a dedicated side-queue screened strictly on post-restatement TTM run-rates and balance-sheet health (and BFSI demergers leave growth as `None`).
-- **Optional fallback anomaly check for unadjusted demergers/dilution:** Add share-count jump (`> 5%` YoY) / unadjusted price-jump detection as a secondary guard if corporate-action feeds miss a restructuring or allotment.
+- Consolidated vs. standalone fallback without mixing bases across periods.
+- Period-aligned subsidiary divergence matching identical `period_end` (or `period_label`), emitting `PERIOD_MISMATCH_SUBSIDIARY_CHECK` when both series exist with no overlapping period.
+- Strict diluted EPS normalization from `pat / diluted_shares` or dilution-adjusted `basic_eps` when explicit diluted EPS is absent.
+- `ttm_period` resolution and normalization via `synthesize_ttm_period`.
+- Fallback anomaly guards: `SHARE_COUNT_JUMP_ANOMALY` (`> 5%` YoY, also triggering `GOVERNANCE_DILUTION_CHECK`) and `PRICE_JUMP_ANOMALY` (`> 20%` single-day move).
+- Fully Diluted Market Cap, `CWIP_INFLECTION_EXEMPT` (`>= 0.20`), and `DEMERGER_QUEUE`.
 
 ### C. Hard Forensic Disqualifiers
 
@@ -81,14 +68,10 @@ Phase 2 test files:
 
 #### Implemented
 
-- **Non-BFSI:** Promoter pledge `> 15%` (exempting zero-promoter professionally managed firms), auditor qualification/resignation/going-concern doubt, negative net worth, `2+` consecutive negative CFO years, negative 3-year cumulative `CFO / EBITDA` (bypassed for demergers with `< 3` periods), and receivable days expansion `> 25%` YoY (when `>= 45` days).
-- **BFSI:** Auditor qualification/resignation/going-concern doubt, promoter pledge `> 15%`, rising GNPA/NNPA trend (3-period streak or sharp single-period jump), PCR below peer floor (peer median minus 5% or 50% absolute floor), and credit-cost spike `> 100 bps`.
-
-#### Remaining
-
-- **Segment BFSI peer PCR floors by sub-sector:** `compute_bfsi_peer_median_pcr` computes one median across all BFSI firms together instead of peer sub-groups (Banks vs. NBFCs/HFCs), and Insurers are not separated from lending asset-quality rules.
-- **Surface missing forensic data coverage:** Missing CFO, receivables, pledge, auditor, or lender fields silently pass disqualifier checks instead of emitting explicit data-coverage warnings/flags.
-- **Connect automated auditor and pledge/NDU inputs:** Wire live auditor qualification/resignation feeds so `AUDITOR_QUALIFICATION_OR_RESIGNATION` triggers automatically outside manual fixtures.
+- Non-BFSI checks (pledge `> 15%` exempting zero-promoter firms, auditor flags, negative net worth, `2+` consecutive negative CFO years, negative 3-year cumulative `CFO / EBITDA`, receivable days expansion `> 25%` YoY).
+- BFSI sub-sector PCR segmentation (`classify_bfsi_subsector` separating `BANK`, `NBFC_HFC`, and `INSURANCE`) via `compute_bfsi_peer_median_pcr_by_subsector`.
+- `INSURANCE` separation applying auditor, promoter-pledge, and negative net-worth checks without lending GNPA/NNPA/PCR/credit-cost rules.
+- Explicit `data_coverage_flags` on `DisqualifierResult` surfacing missing promoter holding, pledge, financial periods, equity, CFO, EBITDA/CFO pairs, receivables, lender metrics, NPA, PCR, or credit-cost inputs.
 
 ### D. Composite Ranking, Sector Feeder Caps, Persistence & Parameter Freeze
 
@@ -96,41 +79,40 @@ Phase 2 test files:
 
 #### Implemented
 
-- Dual-track Non-BFSI and BFSI scoring using a 50/50 blend of universe percentile and sector-relative percentile across Quality (`30%`), Growth (`25%`), Valuation (`25%`, using Fully Diluted Market Cap), and Reinvestment (`20%`).
-- CWIP ROCE exemption flooring ROCE percentile at `50.0` when `CWIP / Gross Block >= 0.20`.
-- Sector feeder cap (`sector_feeder_cap: 7`), `40–60` stock shortlist target (default `50`), and forced portfolio carryover (`PORTFOLIO_CARRYOVER` / `PORTFOLIO_CARRYOVER_DISQUALIFIED_ALERT`).
-- DuckDB `quant_metrics` and `pipeline_runs` persistence plus CSV exports (`quant_shortlist.csv`, `quant_all_metrics.csv`, `quant_disqualified.csv`) and CLI `--stage quant` / `--target-pool` support.
-- Freeze target `quant.frozen_until_quarter: "FY28_Q2"` declared in `config/settings.yaml`.
+- Hazen mid-rank empirical percentiles returning `None` for missing values (eliminating upward `50.0` bias) and `missing_pillar_penalty_score` (`25.0`) when an entire pillar is missing.
+- `op_margin` wired into the Non-BFSI Quality pillar alongside `roce` and `roe`.
+- `INSURANCE` scoring path using `fin_latest` (`roe`, `pe_inv`, `pb_inv`, `pat_growth`).
+- Dedicated `_score_demerger_side_queue` scoring surviving demerger candidates strictly on post-restatement TTM run-rates and balance-sheet health (`side_queue_rank`), isolated from main `quant_rank` and routed to `DEMERGER_SIDE_QUEUE` (exported in `quant_demerger_queue.csv` and rendered in CLI output).
+- Granular Financial Services feeder cap buckets (`sector::value_chain_theme`) preventing Banks, NBFCs/HFCs, Insurers, and Capital Markets from collapsing into one cap bucket.
+- Deterministic SHA-256 `compute_quant_config_hash` and `compare_quarter_ids` persisted into `pipeline_runs` (`config_hash`, `frozen_until_quarter`) with `ALTER TABLE` migrations and `QUANT_FREEZE_VIOLATION` warnings before `FY28_Q2`.
+- Synthetic 350-stock quarterly dry-run test (`test_350_stock_dry_run_scale_and_caps`) verifying `40–60` shortlist sizing, sector caps, and demerger isolation.
 
-#### Remaining
+#### Remaining (External / Live Environment)
 
-- **Audit and enforce the 4-quarter weight/threshold freeze:** Persist `frozen_until_quarter` and a deterministic config hash of `settings.quant` into `pipeline_runs`, and warn if parameters change before `FY28_Q2`.
-- **Verify sector granularity and cross-track capping on live data:** Confirm that `sector` maps to granular NSE Basic Industry/Sector so `sector_feeder_cap = 7` does not artificially compress all BFSI sub-industries into a single bucket, and review how Non-BFSI and BFSI percentile scores merge into the unified `quant_rank`.
-- **Handle missing metric imputation and unused `op_margin`:** `_percentile_ranks` currently assigns `50.0` to missing values (risking upward bias for sparse records), and `op_margin` is ranked in `_score_track` for Non-BFSI without feeding `_pillar_scores`.
-- **Execute end-to-end live dry run:** Run `run_quarterly.py --stage quant` against a full real ~350-stock quarterly snapshot (currently only tested on a 2-stock synthetic local run and the 18+5 graveyard/control fixture run; no local `data/pipeline.duckdb` run exists yet) and verify `40–60` shortlist sizing, flag rates, and sector distribution.
+- Run `run_quarterly.py --stage all` against a live ~350-stock quarterly snapshot in DuckDB and audit shortlist sizing, coverage flag rates, and sector mix.
 
 ### E. Milestone Gate: Graveyard Validation Set
 
-**Files:** `config/graveyard_tickers.json`, `tests/fixtures/graveyard_financials.json`, `tests/test_graveyard_set.py`
+**Files:** `config/graveyard_tickers.json`, `tests/fixtures/graveyard_financials.json`, `tests/fixtures/raw_filings/`, `tests/test_graveyard_set.py`
 
 #### Implemented
 
-- 18 historical NSE blowups cataloged in `config/graveyard_tickers.json` (`DHFL`, `YESBANK`, `PCJEWELLER`, `VAKRANGEE`, `KWALITY`, `MANPASAND`, `COX&KINGS`, `JETAIRWAYS`, `RCOM`, `VIDEOIND`, `SINTEX`, `RELCAPITAL`, `HDIL`, `BCG`, `CGPOWER`, `SITI`, `MCLEODRUSS`, `GENSOL`).
-- Structured fixtures in `tests/fixtures/graveyard_financials.json` (18 graveyard + 5 synthetic control companies) and automated gate test `tests/test_graveyard_set.py` checking 100% blowup disqualification, 0% control false positives, and accounting guard flags (`SUBSIDIARY_DIVERGENCE`, `GOVERNANCE_DILUTION_CHECK`, `DEMERGER_QUEUE`, `CWIP_INFLECTION_EXEMPT`).
+- All 18 historical NSE blowups pass forensic disqualification with hindsight `auditor_flags` removed on `DHFL`, `BCG`, `RELCAPITAL`, and `CGPOWER` (caught strictly on pre-collapse ratios/pledges/cashflows/receivables).
+- Synthetic `CTRL_*` controls replaced by 6 real NSE compounder profiles (`ASTRAL`, zero-promoter `COFORGE`, CWIP-exempt `DIVISLAB`, `AUBANK`, `CHOLAFIN`, and insurer `SBILIFE`) with 0% false positives.
+- Added 2 cyclical peak traps (`PEAK_STEEL_TRAP` disqualified; `PEAK_CHEM_TRAP` ranked below top compounders).
+- Added raw-filing fixtures (`tests/fixtures/raw_filings/`) and `test_graveyard_raw_filing_parser_gate` verifying end-to-end financial XBRL, shareholding XBRL, corporate-action JSON, announcement JSON, and Screener.in CSV ingestion through `score_fundamentals`.
 
-#### Remaining
+#### Remaining (External / Live Environment)
 
-- **Back graveyard fixtures with audited pre-collapse filings (1–2 years prior to blowup):** Current `tests/fixtures/graveyard_financials.json` uses hand-reconstructed JSON rather than verified historical pre-collapse filings and includes hindsight-coded `auditor_flags` on cases like `DHFL` (FY18) and `BCG` (FY22). Verify each ticker's numbers strictly as-reported 1–2 years pre-collapse.
-- **Replace synthetic controls with real historical NSE compounders and add cyclical peak traps:** Current controls are synthetic (`CTRL_*`), and cyclical peak traps are not yet explicitly tested.
-- **Run graveyard inputs through Phase 2 ingestion parsers:** Extend the gate so at least a representative subset of graveyard/control filings are parsed from raw XBRL/shareholding XML and corporate-action payloads rather than pre-built `CompanyFundamentals` JSON.
+- Audit the numeric entries in `tests/fixtures/graveyard_financials.json` directly against official archived BSE/NSE annual report filings.
 
-## 4. Prioritized Completion Checklist
+## 4. Completion Checklist
 
-1. [ ] **Verify existing Phase 2 test suite:** Run `uv sync --group dev && uv run pytest -v tests/test_accounting_guards.py tests/test_quant_pipeline.py tests/test_graveyard_set.py` in a networked environment and confirm all 16 tests pass.
-2. [ ] **Wire and validate live fundamental data source:** Enable Tapetide MCP/REST (or add a Screener.in export / commercial API adapter) and fix missing `cmp`, `basic_mcap_cr`, `basic_shares`, and `pending_convertible_shares` enrichment on the Tapetide path.
-3. [ ] **Add live BSE/NSE fetchers and harden XBRL parsers:** Automate fetching/caching of financial XBRL XMLs, Shareholding Pattern XBRL XMLs, and 36-month corporate actions; add `contextRef`/`unitRef`/scale handling to `parse_financial_xbrl_xml`; filter warrant/convertible tags by `contextRef` in `parse_shareholding_xbrl_xml` and validate against real `in-bse-shp` filings.
-4. [ ] **Add quarterly/TTM ingestion, strict Diluted EPS, and automated `auditor_flags`:** Support TTM run-rates in `parse_tapetide_financials`, enforce strict diluted EPS extraction, and wire live auditor qualification/resignation/going-concern ingestion.
-5. [ ] **Refine accounting guards and demerger side-queue:** Match `period_end` dates before computing subsidiary divergence; separate `is_demerger_queue` tickers into a dedicated TTM + balance-sheet-health side-queue (including BFSI handling); optionally add share-count/price-jump anomaly fallback.
-6. [ ] **Harden disqualifiers and ranking:** Segment BFSI peer PCR floors by sub-sector (and separate Insurers), surface missing forensic data-coverage flags, resolve `50.0` missing-value imputation and unused `op_margin`, verify granular sector feeder caps and cross-track rank merging, and persist/enforce the `FY28_Q2` quant config hash in `pipeline_runs`.
-7. [ ] **Complete milestone gate on real filings:** Back `tests/fixtures/graveyard_financials.json` with audited 1–2 year pre-collapse filings (removing hindsight `auditor_flags`), replace synthetic `CTRL_*` controls with real compounders plus cyclical peak traps, and parse representative filings through the XBRL/corporate-action parsers.
-8. [ ] **Execute full live dry run:** Run `run_quarterly.py --stage quant` against a real ~350-stock quarterly snapshot and confirm `40–60` shortlist sizing, flag rates, sector distribution, and DuckDB/CSV outputs.
+1. [x] **Implement remaining Phase 2 ingestion adapters:** `TapetideRESTClient`, `ExchangeFilingsClient`, and `screener_adapter` (CSV/XLSX), plus Tapetide `cmp`/`basic_shares`/`basic_mcap_cr`/`pending_convertible_shares`/TTM/quarterly enrichment.
+2. [x] **Harden XBRL parsers & automate auditor flags:** Multi-context/unit-scaled financial XBRL, context-filtered shareholding XBRL with decimal-fraction normalization, XBRL/announcement auditor & NDU flag extraction, and strict diluted EPS mapping.
+3. [x] **Refine accounting guards & demerger side-queue:** Period-aligned subsidiary divergence, `SHARE_COUNT_JUMP_ANOMALY`/`PRICE_JUMP_ANOMALY` fallbacks, strict diluted EPS normalization, and dedicated TTM + balance-sheet-health demerger side-queue (Non-BFSI + BFSI).
+4. [x] **Harden disqualifiers, ranking, caps & freeze enforcement:** Sub-sector BFSI PCR floors, Insurer separation, missing forensic `data_coverage_flags`, Hazen percentiles without `50.0` missing-value bias, `op_margin` in Quality, granular Financial Services feeder caps, and `FY28_Q2` config hash freeze persistence/warnings.
+5. [x] **Upgrade graveyard gate & 350-stock dry-run test:** Zero-hindsight flags on `DHFL`/`BCG`/`RELCAPITAL`/`CGPOWER`, 6 real NSE compounder profiles, 2 cyclical peak traps, raw-filing parser gate, and 350-stock scale test passing offline.
+6. [ ] **Run full networked test suite:** Execute `uv sync --group dev && uv run pytest -v` in a networked environment to verify `duckdb`, `httpx`, `openpyxl`, and `rich` integration tests alongside the 27 offline-verified Phase 2 tests.
+7. [ ] **Validate live feeds & official filings:** Activate `TAPETIDE_TOKEN` (MCP/REST), test `ExchangeFilingsClient` and XBRL parsers against live downloaded BSE/NSE filings, and cross-check graveyard fixture figures against archived official annual reports.
+8. [ ] **Execute live-data ~350-stock dry run:** Run `run_quarterly.py --stage all` against real quarterly data and confirm `40–60` shortlist sizing, coverage flag rates, sector distribution, and DuckDB/CSV outputs.

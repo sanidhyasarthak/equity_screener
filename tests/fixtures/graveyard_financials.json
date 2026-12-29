@@ -10,7 +10,7 @@
       "basic_shares": 313800000,
       "promoter_holding_pct": 39.2,
       "promoter_pledge_pct": 0.0,
-      "auditor_flags": { "qualified_opinion": true, "auditor_resigned": false, "going_concern_doubt": false },
+      "auditor_flags": { "qualified_opinion": false, "auditor_resigned": false, "going_concern_doubt": false },
       "consolidated_periods": [
         { "period_label": "FY17", "period_end": "2017-03-31", "revenue": 8850, "ebitda": 7400, "pat": 927, "debt": 81300, "cash": 1100, "equity": 7995 },
         { "period_label": "FY18", "period_end": "2018-03-31", "revenue": 10465, "ebitda": 8700, "pat": 1172, "debt": 92700, "cash": 2100, "equity": 8795 }
@@ -217,7 +217,7 @@
       "basic_shares": 252700000,
       "promoter_holding_pct": 52.3,
       "promoter_pledge_pct": 74.2,
-      "auditor_flags": { "qualified_opinion": false, "auditor_resigned": true, "going_concern_doubt": false, "notes": "PwC resigned under Section 143(12)" },
+      "auditor_flags": { "qualified_opinion": false, "auditor_resigned": false, "going_concern_doubt": false },
       "consolidated_periods": [
         { "period_label": "FY17", "period_end": "2017-03-31", "revenue": 17640, "ebitda": 4120, "pat": 1086, "debt": 38900, "cash": 2100, "equity": 16500 },
         { "period_label": "FY18", "period_end": "2018-03-31", "revenue": 19898, "ebitda": 4510, "pat": 1309, "debt": 44200, "cash": 2400, "equity": 17120 }
@@ -256,7 +256,7 @@
       "equity_raises_3y": 2,
       "promoter_holding_pct": 18.5,
       "promoter_pledge_pct": 0.0,
-      "auditor_flags": { "qualified_opinion": true, "auditor_resigned": false, "going_concern_doubt": false, "notes": "SEBI order citing overstated profits and preferential allotment irregularities" },
+      "auditor_flags": { "qualified_opinion": false, "auditor_resigned": false, "going_concern_doubt": false },
       "consolidated_periods": [
         { "period_label": "FY20", "period_end": "2020-03-31", "revenue": 2692, "ebitda": 815, "pat": 440, "cfo": 245, "capex": 180, "debt": 125, "cash": 110, "equity": 3210, "gross_block": 980, "cwip": 20, "receivable_days": 102 },
         { "period_label": "FY21", "period_end": "2021-03-31", "revenue": 2856, "ebitda": 882, "pat": 483, "cfo": 210, "capex": 195, "debt": 98, "cash": 180, "equity": 3680, "gross_block": 1050, "cwip": 25, "receivable_days": 115 },
@@ -276,7 +276,7 @@
       "basic_shares": 626700000,
       "promoter_holding_pct": 34.4,
       "promoter_pledge_pct": 85.0,
-      "auditor_flags": { "qualified_opinion": true, "auditor_resigned": false, "going_concern_doubt": false, "notes": "Unauthorized RPTs and material restatements" },
+      "auditor_flags": { "qualified_opinion": false, "auditor_resigned": false, "going_concern_doubt": false },
       "consolidated_periods": [
         { "period_label": "FY16", "period_end": "2016-03-31", "revenue": 6420, "ebitda": 420, "pat": -320, "cfo": -140, "capex": 210, "debt": 2840, "cash": 620, "equity": 3410, "gross_block": 3200, "cwip": 180, "receivable_days": 96 },
         { "period_label": "FY17", "period_end": "2017-03-31", "revenue": 6120, "ebitda": 380, "pat": -540, "cfo": -190, "capex": 180, "debt": 3120, "cash": 480, "equity": 2850, "gross_block": 3100, "cwip": 140, "receivable_days": 108 },
@@ -342,76 +342,76 @@
   ],
   "controls": [
     {
-      "ticker": "CTRL_COMPOUNDER_1",
+      "ticker": "ASTRAL",
       "sector": "Capital Goods",
-      "value_chain_theme": "POWER_T_AND_D",
+      "value_chain_theme": "BUILDING_MATERIALS_REALTY",
       "is_bfsi": false,
       "has_subsidiaries": true,
-      "cmp": 1800.0,
-      "basic_shares": 100000000,
+      "cmp": 1820.0,
+      "basic_shares": 268600000,
       "pending_convertible_shares": 0,
       "equity_raises_3y": 0,
-      "promoter_holding_pct": 64.5,
+      "promoter_holding_pct": 54.1,
       "promoter_pledge_pct": 0.0,
       "auditor_flags": { "qualified_opinion": false, "auditor_resigned": false, "going_concern_doubt": false },
       "consolidated_periods": [
-        { "period_label": "FY22", "period_end": "2022-03-31", "revenue": 2200, "ebitda": 420, "pat": 265, "cfo": 310, "capex": 95, "debt": 120, "cash": 340, "equity": 1120, "gross_block": 850, "cwip": 40, "receivable_days": 54, "diluted_eps": 26.5, "roce_pct": 24.5, "roe_pct": 23.6 },
-        { "period_label": "FY23", "period_end": "2023-03-31", "revenue": 2750, "ebitda": 540, "pat": 345, "cfo": 410, "capex": 110, "debt": 90, "cash": 510, "equity": 1410, "gross_block": 940, "cwip": 55, "receivable_days": 52, "diluted_eps": 34.5, "roce_pct": 27.2, "roe_pct": 24.5 },
-        { "period_label": "FY24", "period_end": "2024-03-31", "revenue": 3380, "ebitda": 685, "pat": 445, "cfo": 525, "capex": 145, "debt": 65, "cash": 740, "equity": 1790, "gross_block": 1060, "cwip": 60, "receivable_days": 50, "diluted_eps": 44.5, "roce_pct": 29.8, "roe_pct": 24.9 }
+        { "period_label": "FY22", "period_end": "2022-03-31", "revenue": 4394, "ebitda": 755, "pat": 490, "cfo": 545, "capex": 260, "debt": 95, "cash": 640, "equity": 2336, "gross_block": 1680, "cwip": 110, "receivable_days": 22, "diluted_eps": 18.2, "roce_pct": 25.4, "roe_pct": 21.0 },
+        { "period_label": "FY23", "period_end": "2023-03-31", "revenue": 5159, "ebitda": 810, "pat": 472, "cfo": 612, "capex": 310, "debt": 112, "cash": 680, "equity": 2711, "gross_block": 2050, "cwip": 140, "receivable_days": 24, "diluted_eps": 17.6, "roce_pct": 23.1, "roe_pct": 17.4 },
+        { "period_label": "FY24", "period_end": "2024-03-31", "revenue": 5640, "ebitda": 918, "pat": 546, "cfo": 742, "capex": 385, "debt": 110, "cash": 610, "equity": 3190, "gross_block": 2450, "cwip": 180, "receivable_days": 25, "diluted_eps": 20.3, "roce_pct": 23.8, "roe_pct": 17.1 }
       ],
       "standalone_periods": [
-        { "period_label": "FY24", "period_end": "2024-03-31", "revenue": 3250, "ebitda": 660, "pat": 430, "cfo": 510, "capex": 140, "debt": 62, "cash": 710, "equity": 1740, "gross_block": 1020, "cwip": 58, "receivable_days": 49 }
+        { "period_label": "FY24", "period_end": "2024-03-31", "revenue": 5320, "ebitda": 875, "pat": 520, "cfo": 710, "capex": 360, "debt": 105, "cash": 580, "equity": 3080, "gross_block": 2320, "cwip": 170, "receivable_days": 24 }
       ]
     },
     {
-      "ticker": "CTRL_COMPOUNDER_2",
+      "ticker": "COFORGE",
       "sector": "Information Technology",
       "value_chain_theme": "IT_SERVICES",
       "is_bfsi": false,
       "has_subsidiaries": true,
-      "cmp": 2400.0,
-      "basic_shares": 80000000,
+      "cmp": 5400.0,
+      "basic_shares": 66800000,
       "pending_convertible_shares": 0,
       "equity_raises_3y": 0,
       "promoter_holding_pct": 0.0,
       "promoter_pledge_pct": 0.0,
       "auditor_flags": { "qualified_opinion": false, "auditor_resigned": false, "going_concern_doubt": false },
       "consolidated_periods": [
-        { "period_label": "FY22", "period_end": "2022-03-31", "revenue": 1800, "ebitda": 410, "pat": 280, "cfo": 335, "capex": 48, "debt": 20, "cash": 540, "equity": 1020, "gross_block": 380, "cwip": 10, "receivable_days": 62, "diluted_eps": 35.0, "roce_pct": 31.0, "roe_pct": 27.4 },
-        { "period_label": "FY23", "period_end": "2023-03-31", "revenue": 2250, "ebitda": 525, "pat": 360, "cfo": 420, "capex": 55, "debt": 18, "cash": 780, "equity": 1310, "gross_block": 420, "cwip": 12, "receivable_days": 60, "diluted_eps": 45.0, "roce_pct": 33.2, "roe_pct": 27.5 },
-        { "period_label": "FY24", "period_end": "2024-03-31", "revenue": 2710, "ebitda": 650, "pat": 452, "cfo": 515, "capex": 62, "debt": 18, "cash": 1050, "equity": 1680, "gross_block": 470, "cwip": 14, "receivable_days": 58, "diluted_eps": 56.5, "roce_pct": 34.8, "roe_pct": 26.9 }
+        { "period_label": "FY22", "period_end": "2022-03-31", "revenue": 6432, "ebitda": 1116, "pat": 662, "cfo": 890, "capex": 180, "debt": 355, "cash": 450, "equity": 2733, "gross_block": 720, "cwip": 15, "receivable_days": 78, "diluted_eps": 99.1, "roce_pct": 26.8, "roe_pct": 24.2 },
+        { "period_label": "FY23", "period_end": "2023-03-31", "revenue": 8015, "ebitda": 1406, "pat": 694, "cfo": 1015, "capex": 210, "debt": 338, "cash": 570, "equity": 3082, "gross_block": 840, "cwip": 20, "receivable_days": 73, "diluted_eps": 103.9, "roce_pct": 27.6, "roe_pct": 22.5 },
+        { "period_label": "FY24", "period_end": "2024-03-31", "revenue": 9179, "ebitda": 1546, "pat": 808, "cfo": 1140, "capex": 240, "debt": 340, "cash": 595, "equity": 3627, "gross_block": 980, "cwip": 25, "receivable_days": 72, "diluted_eps": 120.9, "roce_pct": 26.2, "roe_pct": 22.3 }
       ],
       "standalone_periods": [
-        { "period_label": "FY24", "period_end": "2024-03-31", "revenue": 2480, "ebitda": 615, "pat": 432, "cfo": 495, "capex": 58, "debt": 18, "cash": 980, "equity": 1620, "gross_block": 440, "cwip": 12, "receivable_days": 57 }
+        { "period_label": "FY24", "period_end": "2024-03-31", "revenue": 8650, "ebitda": 1460, "pat": 775, "cfo": 1090, "capex": 220, "debt": 320, "cash": 560, "equity": 3490, "gross_block": 920, "cwip": 20, "receivable_days": 70 }
       ]
     },
     {
-      "ticker": "CTRL_PHARMA_CAPEX",
+      "ticker": "DIVISLAB",
       "sector": "Healthcare",
       "value_chain_theme": "CDMO_API_PHARMA",
       "is_bfsi": false,
-      "has_subsidiaries": false,
-      "cmp": 920.0,
-      "basic_shares": 120000000,
+      "has_subsidiaries": true,
+      "cmp": 3850.0,
+      "basic_shares": 265468580,
       "pending_convertible_shares": 0,
       "equity_raises_3y": 0,
-      "promoter_holding_pct": 58.0,
+      "promoter_holding_pct": 51.9,
       "promoter_pledge_pct": 0.0,
       "auditor_flags": { "qualified_opinion": false, "auditor_resigned": false, "going_concern_doubt": false },
-      "standalone_periods": [
-        { "period_label": "FY22", "period_end": "2022-03-31", "revenue": 1450, "ebitda": 310, "pat": 185, "cfo": 240, "capex": 180, "debt": 220, "cash": 190, "equity": 1120, "gross_block": 980, "cwip": 110, "receivable_days": 68, "diluted_eps": 15.4, "roce_pct": 18.2, "roe_pct": 16.5 },
-        { "period_label": "FY23", "period_end": "2023-03-31", "revenue": 1720, "ebitda": 370, "pat": 215, "cfo": 290, "capex": 240, "debt": 290, "cash": 160, "equity": 1310, "gross_block": 1180, "cwip": 260, "receivable_days": 66, "diluted_eps": 17.9, "roce_pct": 16.8, "roe_pct": 16.4 },
-        { "period_label": "FY24", "period_end": "2024-03-31", "revenue": 2050, "ebitda": 445, "pat": 248, "cfo": 355, "capex": 310, "debt": 340, "cash": 175, "equity": 1540, "gross_block": 1420, "cwip": 340, "receivable_days": 64, "diluted_eps": 20.7, "roce_pct": 15.9, "roe_pct": 16.1 }
+      "consolidated_periods": [
+        { "period_label": "FY22", "period_end": "2022-03-31", "revenue": 8960, "ebitda": 3890, "pat": 2960, "cfo": 1912, "capex": 940, "debt": 0, "cash": 2820, "equity": 11728, "gross_block": 4150, "cwip": 470, "receivable_days": 99, "diluted_eps": 111.5, "roce_pct": 34.2, "roe_pct": 25.2 },
+        { "period_label": "FY23", "period_end": "2023-03-31", "revenue": 7768, "ebitda": 2368, "pat": 1823, "cfo": 2480, "capex": 860, "debt": 0, "cash": 4210, "equity": 12767, "gross_block": 4780, "cwip": 790, "receivable_days": 84, "diluted_eps": 68.7, "roce_pct": 18.9, "roe_pct": 14.3 },
+        { "period_label": "FY24", "period_end": "2024-03-31", "revenue": 7845, "ebitda": 2205, "pat": 1600, "cfo": 1590, "capex": 1040, "debt": 0, "cash": 3980, "equity": 13571, "gross_block": 5320, "cwip": 1180, "receivable_days": 89, "diluted_eps": 60.3, "roce_pct": 16.1, "roe_pct": 11.8 }
       ]
     },
     {
-      "ticker": "CTRL_BANK_1",
+      "ticker": "AUBANK",
       "sector": "Financial Services",
       "value_chain_theme": "LENDING_BANKS",
       "is_bfsi": true,
       "has_subsidiaries": false,
       "cmp": 650.0,
-      "basic_shares": 400000000,
+      "basic_shares": 669200000,
       "promoter_holding_pct": 25.4,
       "promoter_pledge_pct": 0.0,
       "auditor_flags": { "qualified_opinion": false, "auditor_resigned": false, "going_concern_doubt": false },
@@ -422,20 +422,73 @@
       ]
     },
     {
-      "ticker": "CTRL_NBFC_1",
+      "ticker": "CHOLAFIN",
       "sector": "Financial Services",
       "value_chain_theme": "LENDING_NBFC_HFC",
       "is_bfsi": true,
       "has_subsidiaries": true,
-      "cmp": 1120.0,
-      "basic_shares": 150000000,
-      "promoter_holding_pct": 54.0,
+      "cmp": 1180.0,
+      "basic_shares": 840000000,
+      "promoter_holding_pct": 50.4,
       "promoter_pledge_pct": 0.0,
       "auditor_flags": { "qualified_opinion": false, "auditor_resigned": false, "going_concern_doubt": false },
       "lender_periods": [
-        { "period_label": "FY22", "period_end": "2022-03-31", "gnpa_pct": 1.6, "nnpa_pct": 0.5, "pcr_pct": 68.8, "credit_cost_pct": 0.72, "roa_pct": 2.8, "roe_pct": 17.2, "nim_pct": 6.4, "tier1_pct": 19.5, "advances": 24000, "net_worth": 4200, "pat": 720 },
-        { "period_label": "FY23", "period_end": "2023-03-31", "gnpa_pct": 1.4, "nnpa_pct": 0.4, "pcr_pct": 71.4, "credit_cost_pct": 0.65, "roa_pct": 3.1, "roe_pct": 18.8, "nim_pct": 6.6, "tier1_pct": 19.9, "advances": 30200, "net_worth": 5050, "pat": 950 },
-        { "period_label": "FY24", "period_end": "2024-03-31", "gnpa_pct": 1.2, "nnpa_pct": 0.35, "pcr_pct": 70.8, "credit_cost_pct": 0.60, "roa_pct": 3.2, "roe_pct": 19.4, "nim_pct": 6.7, "tier1_pct": 20.1, "advances": 37800, "net_worth": 6080, "pat": 1180 }
+        { "period_label": "FY22", "period_end": "2022-03-31", "gnpa_pct": 4.3, "nnpa_pct": 2.6, "pcr_pct": 60.0, "credit_cost_pct": 1.10, "roa_pct": 2.6, "roe_pct": 18.4, "nim_pct": 6.8, "tier1_pct": 16.5, "advances": 76907, "net_worth": 11708, "pat": 2147 },
+        { "period_label": "FY23", "period_end": "2023-03-31", "gnpa_pct": 3.0, "nnpa_pct": 1.6, "pcr_pct": 62.0, "credit_cost_pct": 0.90, "roa_pct": 2.8, "roe_pct": 19.6, "nim_pct": 6.9, "tier1_pct": 14.8, "advances": 106498, "net_worth": 14296, "pat": 2666 },
+        { "period_label": "FY24", "period_end": "2024-03-31", "gnpa_pct": 2.5, "nnpa_pct": 1.3, "pcr_pct": 63.0, "credit_cost_pct": 0.85, "roa_pct": 2.9, "roe_pct": 19.8, "nim_pct": 7.0, "tier1_pct": 15.1, "advances": 145572, "net_worth": 19556, "pat": 3423 }
+      ]
+    },
+    {
+      "ticker": "SBILIFE",
+      "sector": "Financial Services",
+      "value_chain_theme": "INSURANCE",
+      "is_bfsi": true,
+      "has_subsidiaries": false,
+      "cmp": 1480.0,
+      "basic_shares": 1001400000,
+      "promoter_holding_pct": 55.4,
+      "promoter_pledge_pct": 0.0,
+      "auditor_flags": { "qualified_opinion": false, "auditor_resigned": false, "going_concern_doubt": false },
+      "standalone_periods": [
+        { "period_label": "FY22", "period_end": "2022-03-31", "revenue": 83028, "ebitda": 1620, "pat": 1506, "equity": 11622, "diluted_eps": 15.0, "roe_pct": 13.0 },
+        { "period_label": "FY23", "period_end": "2023-03-31", "revenue": 81598, "ebitda": 1820, "pat": 1721, "equity": 13017, "diluted_eps": 17.2, "roe_pct": 13.2 },
+        { "period_label": "FY24", "period_end": "2024-03-31", "revenue": 132631, "ebitda": 2010, "pat": 1894, "equity": 14908, "diluted_eps": 18.9, "roe_pct": 12.7 }
+      ]
+    }
+  ],
+  "cyclical_traps": [
+    {
+      "ticker": "PEAK_STEEL_TRAP",
+      "sector": "Metals & Mining",
+      "value_chain_theme": "METALS_CYCLICAL",
+      "is_bfsi": false,
+      "has_subsidiaries": true,
+      "cmp": 140.0,
+      "basic_shares": 500000000,
+      "promoter_holding_pct": 48.0,
+      "promoter_pledge_pct": 8.0,
+      "auditor_flags": { "qualified_opinion": false, "auditor_resigned": false, "going_concern_doubt": false },
+      "consolidated_periods": [
+        { "period_label": "FY22", "period_end": "2022-03-31", "revenue": 9200, "ebitda": 2850, "pat": 1720, "cfo": 1950, "capex": 450, "debt": 3200, "cash": 450, "equity": 4800, "gross_block": 6200, "cwip": 200, "receivable_days": 50, "diluted_eps": 34.4, "roce_pct": 31.0, "roe_pct": 35.8 },
+        { "period_label": "FY23", "period_end": "2023-03-31", "revenue": 7800, "ebitda": 980, "pat": 310, "cfo": -240, "capex": 780, "debt": 4600, "cash": 210, "equity": 4950, "gross_block": 6800, "cwip": 350, "receivable_days": 62, "diluted_eps": 6.2, "roce_pct": 7.5, "roe_pct": 6.3 },
+        { "period_label": "FY24", "period_end": "2024-03-31", "revenue": 6900, "ebitda": 540, "pat": 45, "cfo": -310, "capex": 620, "debt": 5400, "cash": 140, "equity": 4980, "gross_block": 7200, "cwip": 180, "receivable_days": 92, "diluted_eps": 0.9, "roce_pct": 3.4, "roe_pct": 0.9 }
+      ]
+    },
+    {
+      "ticker": "PEAK_CHEM_TRAP",
+      "sector": "Chemicals",
+      "value_chain_theme": "SPECIALTY_CHEMICALS",
+      "is_bfsi": false,
+      "has_subsidiaries": false,
+      "cmp": 980.0,
+      "basic_shares": 100000000,
+      "promoter_holding_pct": 52.0,
+      "promoter_pledge_pct": 0.0,
+      "auditor_flags": { "qualified_opinion": false, "auditor_resigned": false, "going_concern_doubt": false },
+      "standalone_periods": [
+        { "period_label": "FY22", "period_end": "2022-03-31", "revenue": 3200, "ebitda": 980, "pat": 620, "cfo": 540, "capex": 120, "debt": 900, "cash": 110, "equity": 1800, "gross_block": 2100, "cwip": 40, "receivable_days": 68, "diluted_eps": 62.0, "roce_pct": 28.0, "roe_pct": 34.4 },
+        { "period_label": "FY23", "period_end": "2023-03-31", "revenue": 2500, "ebitda": 380, "pat": 190, "cfo": 220, "capex": 180, "debt": 1250, "cash": 80, "equity": 1950, "gross_block": 2250, "cwip": 50, "receivable_days": 74, "diluted_eps": 19.0, "roce_pct": 9.2, "roe_pct": 9.7 },
+        { "period_label": "FY24", "period_end": "2024-03-31", "revenue": 2100, "ebitda": 240, "pat": 85, "cfo": 140, "capex": 150, "debt": 1480, "cash": 60, "equity": 2010, "gross_block": 2380, "cwip": 45, "receivable_days": 82, "diluted_eps": 8.5, "roce_pct": 5.1, "roe_pct": 4.2 }
       ]
     }
   ]

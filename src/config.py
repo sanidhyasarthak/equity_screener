@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import hashlib
+import json
+import re
 from pathlib import Path
 from typing import Literal
 
 import yaml
 from pydantic import BaseModel, Field, model_validator
+
+_QUARTER_ID_RE = re.compile(r"^FY(\d{2,4})_Q([1-4])$", re.IGNORECASE)
 
 
 class ProjectConfig(BaseModel):
@@ -113,6 +118,9 @@ class QuantConfig(BaseModel):
     sector_feeder_cap: int = Field(default=7, ge=1)
     shortlist_target_min: int = Field(default=40, ge=1)
     shortlist_target_max: int = Field(default=60, ge=1)
+    share_count_jump_flag_pct: float = Field(default=5.0, ge=0.0)
+    price_jump_anomaly_pct: float = Field(default=20.0, ge=0.0)
+    missing_pillar_penalty_score: float = Field(default=25.0, ge=0.0, le=100.0)
 
     @model_validator(mode="after")
     def validate_targets(self) -> QuantConfig:
@@ -126,6 +134,30 @@ class PipelineSettings(BaseModel):
     tapetide: TapetideConfig = Field(default_factory=TapetideConfig)
     universe: UniverseConfig = Field(default_factory=UniverseConfig)
     quant: QuantConfig = Field(default_factory=QuantConfig)
+
+
+def compute_quant_config_hash(cfg: QuantConfig) -> str:
+    canonical = json.dumps(cfg.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _parse_quarter_key(quarter_id: str) -> tuple[int, int] | None:
+    match = _QUARTER_ID_RE.match(quarter_id.strip())
+    if not match:
+        return None
+    fy_num = int(match.group(1))
+    if fy_num < 100:
+        fy_num += 2000
+    return (fy_num, int(match.group(2)))
+
+
+def compare_quarter_ids(q1: str, q2: str) -> int:
+    k1 = _parse_quarter_key(q1)
+    k2 = _parse_quarter_key(q2)
+    if k1 is not None and k2 is not None:
+        return -1 if k1 < k2 else (1 if k1 > k2 else 0)
+    s1, s2 = q1.strip().upper(), q2.strip().upper()
+    return -1 if s1 < s2 else (1 if s1 > s2 else 0)
 
 
 def load_settings(path: Path | str = "config/settings.yaml") -> PipelineSettings:

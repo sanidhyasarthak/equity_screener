@@ -258,3 +258,6 @@ quant:
   sector_feeder_cap: 7
   shortlist_target_min: 40
   shortlist_target_max: 60
+  share_count_jump_flag_pct: 5.0
+  price_jump_anomaly_pct: 20.0
+  missing_pillar_penalty_score: 25.0

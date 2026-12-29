@@ -55,7 +55,9 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         started_at TIMESTAMP,
         finished_at TIMESTAMP,
         status VARCHAR,
-        summary_json JSON
+        summary_json JSON,
+        config_hash VARCHAR,
+        frozen_until_quarter VARCHAR
     )
     """,
     """
@@ -79,6 +81,7 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         cwip_roce_exempt BOOLEAN,
         disqualified BOOLEAN,
         disqualify_reason VARCHAR,
+        data_coverage_flags VARCHAR,
         quality_score DOUBLE,
         growth_score DOUBLE,
         valuation_score DOUBLE,
@@ -87,11 +90,16 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         sector_percentile DOUBLE,
         blended_rank_score DOUBLE,
         quant_rank INTEGER,
+        side_queue_rank INTEGER,
         selected_for_shortlist BOOLEAN,
         selection_reason VARCHAR,
         PRIMARY KEY (quarter_id, ticker)
     )
     """,
+    "ALTER TABLE pipeline_runs ADD COLUMN IF NOT EXISTS config_hash VARCHAR",
+    "ALTER TABLE pipeline_runs ADD COLUMN IF NOT EXISTS frozen_until_quarter VARCHAR",
+    "ALTER TABLE quant_metrics ADD COLUMN IF NOT EXISTS data_coverage_flags VARCHAR",
+    "ALTER TABLE quant_metrics ADD COLUMN IF NOT EXISTS side_queue_rank INTEGER",
 )
 
 
@@ -175,8 +183,8 @@ def save_universe_result(conn: duckdb.DuckDBPyConnection, result: UniverseBuildR
             """
             INSERT INTO pipeline_runs (
                 run_id, quarter_id, stage, as_of_date, source, mcap_basis,
-                started_at, finished_at, status, summary_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                started_at, finished_at, status, summary_json, config_hash, frozen_until_quarter
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
                 run_id,
@@ -189,6 +197,8 @@ def save_universe_result(conn: duckdb.DuckDBPyConnection, result: UniverseBuildR
                 now,
                 "SUCCESS",
                 json.dumps(result.summary_dict()),
+                None,
+                None,
             ],
         )
         conn.commit()
@@ -293,6 +303,22 @@ def diff_universe_snapshots(
     }
 
 
+def load_latest_quant_run(conn: duckdb.DuckDBPyConnection) -> dict[str, Any] | None:
+    init_schema(conn)
+    cursor = conn.execute(
+        """
+        SELECT run_id, quarter_id, stage, as_of_date, source, mcap_basis,
+               started_at, finished_at, status, summary_json, config_hash, frozen_until_quarter
+        FROM pipeline_runs
+        WHERE stage = 'quant' AND status = 'SUCCESS'
+        ORDER BY finished_at DESC, run_id DESC
+        LIMIT 1
+        """
+    )
+    rows = _fetch_dicts(cursor)
+    return rows[0] if rows else None
+
+
 def save_quant_result(conn: duckdb.DuckDBPyConnection, result: QuantBuildResult) -> None:
     init_schema(conn)
     quarter_id = result.quarter_id
@@ -312,9 +338,10 @@ def save_quant_result(conn: duckdb.DuckDBPyConnection, result: QuantBuildResult)
                     pending_dilution_pct, equity_raises_3y, governance_dilution_flag,
                     subsidiary_divergence_flag, debt_divergence_pct, cash_divergence_pct,
                     cwip_to_gross_block, cwip_roce_exempt, disqualified, disqualify_reason,
-                    quality_score, growth_score, valuation_score, reinvestment_score,
-                    universe_percentile, sector_percentile, blended_rank_score,
-                    quant_rank, selected_for_shortlist, selection_reason
+                    data_coverage_flags, quality_score, growth_score, valuation_score,
+                    reinvestment_score, universe_percentile, sector_percentile,
+                    blended_rank_score, quant_rank, side_queue_rank,
+                    selected_for_shortlist, selection_reason
                 ) VALUES (
                     ?, ?, ?, ?, ?,
                     ?, ?, ?, ?,
@@ -323,7 +350,8 @@ def save_quant_result(conn: duckdb.DuckDBPyConnection, result: QuantBuildResult)
                     ?, ?, ?, ?,
                     ?, ?, ?, ?,
                     ?, ?, ?,
-                    ?, ?, ?
+                    ?, ?, ?,
+                    ?, ?
                 )
                 """,
                 [
@@ -347,6 +375,7 @@ def save_quant_result(conn: duckdb.DuckDBPyConnection, result: QuantBuildResult)
                         m.cwip_roce_exempt,
                         m.disqualified,
                         m.disqualify_reason,
+                        m.data_coverage_flags,
                         m.quality_score,
                         m.growth_score,
                         m.valuation_score,
@@ -355,6 +384,7 @@ def save_quant_result(conn: duckdb.DuckDBPyConnection, result: QuantBuildResult)
                         m.sector_percentile,
                         m.blended_rank_score,
                         m.quant_rank,
+                        m.side_queue_rank,
                         m.selected_for_shortlist,
                         m.selection_reason,
                     )
@@ -377,8 +407,8 @@ def save_quant_result(conn: duckdb.DuckDBPyConnection, result: QuantBuildResult)
             """
             INSERT INTO pipeline_runs (
                 run_id, quarter_id, stage, as_of_date, source, mcap_basis,
-                started_at, finished_at, status, summary_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                started_at, finished_at, status, summary_json, config_hash, frozen_until_quarter
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
                 run_id,
@@ -391,6 +421,8 @@ def save_quant_result(conn: duckdb.DuckDBPyConnection, result: QuantBuildResult)
                 now,
                 "SUCCESS",
                 json.dumps(result.summary_dict()),
+                result.quant_config_hash or None,
+                result.frozen_until_quarter or None,
             ],
         )
         conn.commit()
@@ -417,12 +449,13 @@ def load_quant_metrics(
                pending_dilution_pct, equity_raises_3y, governance_dilution_flag,
                subsidiary_divergence_flag, debt_divergence_pct, cash_divergence_pct,
                cwip_to_gross_block, cwip_roce_exempt, disqualified, disqualify_reason,
-               quality_score, growth_score, valuation_score, reinvestment_score,
-               universe_percentile, sector_percentile, blended_rank_score,
-               quant_rank, selected_for_shortlist, selection_reason
+               data_coverage_flags, quality_score, growth_score, valuation_score,
+               reinvestment_score, universe_percentile, sector_percentile,
+               blended_rank_score, quant_rank, side_queue_rank,
+               selected_for_shortlist, selection_reason
         FROM quant_metrics
         {where_clause}
-        ORDER BY quant_rank ASC NULLS LAST, ticker ASC
+        ORDER BY quant_rank ASC NULLS LAST, side_queue_rank ASC NULLS LAST, ticker ASC
         """,
         params,
     )

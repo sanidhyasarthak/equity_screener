@@ -356,3 +356,94 @@ def test_build_universe_hybrid_falls_back_when_stubbed(tmp_path: Path, monkeypat
     assert [r.ticker for r in result.survivors] == ["MID150"]
     assert any("TAPETIDE_STUB_FALLBACK" in note for note in result.provider_notes)
     assert any("TAPETIDE_NOT_ACTIVE" in w for w in result.validation_warnings)
+
+
+def test_rest_client_authenticated_requests_and_cache(tmp_path: Path) -> None:
+    seen_paths: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_paths.append(request.url.path)
+        assert request.headers.get("Authorization") == "Bearer rest-token"
+        if request.url.path == "/v1/screener":
+            return httpx.Response(
+                200,
+                json={
+                    "total_results": 1,
+                    "results": [
+                        {
+                            "symbol": "ASTRAL",
+                            "name": "Astral Ltd",
+                            "mcap_rank": 180,
+                            "columns": {"rs.cr._mar_cap": 49000, "rs._cmp": 1820},
+                        }
+                    ],
+                },
+            )
+        if request.url.path == "/v1/stocks/ASTRAL/financials":
+            return httpx.Response(200, json={"data": []})
+        return httpx.Response(404)
+
+    cfg = TapetideConfig(mode="rest", fixture_dir=str(tmp_path), rate_limit_seconds=0.0)
+    http_client = httpx.Client(base_url=cfg.rest_base_url, transport=httpx.MockTransport(handler))
+    rest = TapetideRESTClient(cfg, token="rest-token", client=http_client)
+    try:
+        rows = rest.screen_by_mcap(150, 200)
+        assert len(rows) == 1
+        assert rows[0].symbol == "ASTRAL"
+        fin = rest.get_financials("ASTRAL", basis="consolidated")
+        assert fin == {"data": []}
+        assert (tmp_path / "screen_stocks.json").exists()
+        assert (tmp_path / "financials" / "ASTRAL_consolidated.json").exists()
+        assert "/v1/screener" in seen_paths
+        assert "/v1/stocks/ASTRAL/financials" in seen_paths
+    finally:
+        http_client.close()
+
+
+def test_exchange_filings_client_fetches_and_caches(tmp_path: Path) -> None:
+    from src.ingestion.exchange_filings import ExchangeFilingsClient
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "corporates-corporateActions" in str(request.url):
+            return httpx.Response(
+                200,
+                json=[{"exDate": "10-May-2025", "subject": "Demerger of Specialty Unit"}],
+            )
+        if "corporate-share-holdings-master" in str(request.url):
+            return httpx.Response(
+                200, json=[{"xbrl": "https://nsearchives.nseindia.com/shp/TEST.xml"}]
+            )
+        if "shp/TEST.xml" in str(request.url):
+            return httpx.Response(200, text="<xbrli:xbrl/>")
+        if "corporates-financial-results" in str(request.url):
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "consolidated": "Consolidated",
+                        "xbrl": "https://nsearchives.nseindia.com/fin/TEST.xml",
+                    }
+                ],
+            )
+        if "fin/TEST.xml" in str(request.url):
+            return httpx.Response(200, text="<xbrli:xbrl><Revenue/></xbrli:xbrl>")
+        if "corporate-announcements" in str(request.url):
+            return httpx.Response(200, json=[{"an_dt": "2026-01-01", "desc": "Unmodified opinion"}])
+        return httpx.Response(404)
+
+    http_client = httpx.Client(transport=httpx.MockTransport(handler))
+    ef = ExchangeFilingsClient(client=http_client)
+    try:
+        ca = ef.fetch_corporate_actions("TEST", date(2024, 1, 1), date(2026, 12, 21), tmp_path)
+        assert ca[0]["ex_date"] == "10-May-2025"
+        assert ca[0]["purpose"] == "Demerger of Specialty Unit"
+        assert ef.fetch_shareholding_xbrl("TEST", tmp_path) == "<xbrli:xbrl/>"
+        assert ef.fetch_financial_xbrl("TEST", tmp_path) == "<xbrli:xbrl><Revenue/></xbrli:xbrl>"
+        anns = ef.fetch_announcements("TEST", date(2024, 1, 1), date(2026, 12, 21), tmp_path)
+        assert len(anns) == 1
+        assert (tmp_path / "corp_actions" / "TEST.json").exists()
+        assert (tmp_path / "shareholding_xbrl" / "TEST.xml").exists()
+        assert (tmp_path / "xbrl" / "TEST_CONSOLIDATED.xml").exists()
+        assert (tmp_path / "announcements" / "TEST.json").exists()
+    finally:
+        http_client.close()

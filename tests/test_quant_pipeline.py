@@ -435,3 +435,440 @@ def test_quant_pipeline_duckdb_persistence_and_cli_local(tmp_path: Path) -> None
     )
     assert "Stage 2 Quant Summary" in proc.stdout
     assert (tmp_path / "exports" / "quant_shortlist.csv").exists()
+    assert (tmp_path / "exports" / "quant_demerger_queue.csv").exists()
+
+
+def test_financial_xbrl_periods_scaling_contexts_and_auditor_flags() -> None:
+    from src.ingestion.fundamentals import parse_financial_xbrl_periods
+
+    xml_text = """<?xml version="1.0" encoding="UTF-8"?>
+    <xbrli:xbrl xmlns:xbrli="http://www.xbrl.org/2003/instance"
+                xmlns:xbrldi="http://xbrl.org/2006/xbrldi"
+                xmlns:in-bse-fin="http://www.bseindia.com/xbrl/fin/2020-03-31/in-bse-fin">
+        <xbrli:context id="FY24D">
+            <xbrli:entity>
+                <xbrli:identifier scheme="http://www.bseindia.com">SCALECO</xbrli:identifier>
+                <xbrli:segment>
+                    <xbrldi:explicitMember dimension="BasisAxis">
+                        ConsolidatedMember
+                    </xbrldi:explicitMember>
+                </xbrli:segment>
+            </xbrli:entity>
+            <xbrli:period>
+                <xbrli:startDate>2023-04-01</xbrli:startDate>
+                <xbrli:endDate>2024-03-31</xbrli:endDate>
+            </xbrli:period>
+        </xbrli:context>
+        <xbrli:context id="Q4D">
+            <xbrli:period>
+                <xbrli:startDate>2024-01-01</xbrli:startDate>
+                <xbrli:endDate>2024-03-31</xbrli:endDate>
+            </xbrli:period>
+        </xbrli:context>
+        <xbrli:context id="FY24I">
+            <xbrli:period><xbrli:instant>2024-03-31</xbrli:instant></xbrli:period>
+        </xbrli:context>
+        <in-bse-fin:LevelOfRoundingUsedInFinancialStatements>
+            Lakhs
+        </in-bse-fin:LevelOfRoundingUsedInFinancialStatements>
+        <in-bse-fin:NatureOfAuditReport>Qualified Opinion</in-bse-fin:NatureOfAuditReport>
+        <in-bse-fin:RevenueFromOperations contextRef="FY24D">
+            120000
+        </in-bse-fin:RevenueFromOperations>
+        <in-bse-fin:RevenueFromOperations contextRef="Q4D">
+            32000
+        </in-bse-fin:RevenueFromOperations>
+        <in-bse-fin:DilutedEarningsPerShare contextRef="FY24D">
+            14.5
+        </in-bse-fin:DilutedEarningsPerShare>
+        <in-bse-fin:Borrowings contextRef="FY24I">25000</in-bse-fin:Borrowings>
+    </xbrli:xbrl>
+    """
+    annual, quarterly, basis, flags = parse_financial_xbrl_periods(xml_text, ticker="SCALECO")
+    assert basis == "CONSOLIDATED"
+    assert flags.qualified_opinion is True
+    assert len(annual) == 1
+    assert annual[0].revenue == pytest.approx(1200.0)
+    assert annual[0].debt == pytest.approx(250.0)
+    assert annual[0].diluted_eps == pytest.approx(14.5)
+    assert len(quarterly) == 1
+    assert quarterly[0].revenue == pytest.approx(320.0)
+
+
+def test_tapetide_enrichment_and_ttm_quarters(tmp_path: Path) -> None:
+    from src.ingestion.fundamentals import (
+        load_fundamentals_for_universe,
+        parse_tapetide_ttm_and_quarters,
+    )
+
+    fin_payload = {
+        "meta": {"cmp": 500.0, "total_shares": 20_000_000},
+        "data": [
+            {
+                "section": "profit_loss",
+                "data": {
+                    "Sales": {"Mar 2023": 1000, "Mar 2024": 1200, "TTM": 1350},
+                    "Operating Profit": {"Mar 2023": 200, "Mar 2024": 250, "TTM": 290},
+                    "Net Profit": {"Mar 2023": 120, "Mar 2024": 150, "TTM": 180},
+                    "Basic EPS": {"Mar 2023": 6.0, "Mar 2024": 7.5},
+                    "Diluted EPS": {"Mar 2023": 5.8, "Mar 2024": 7.2},
+                },
+            },
+            {
+                "section": "quarters",
+                "data": {
+                    "Sales": {
+                        "Jun 2023": 300,
+                        "Sep 2023": 320,
+                        "Dec 2023": 340,
+                        "Mar 2024": 390,
+                    }
+                },
+            },
+        ],
+    }
+    ttm, quarters = parse_tapetide_ttm_and_quarters(fin_payload)
+    assert ttm is not None
+    assert ttm.revenue == pytest.approx(1350.0)
+    assert len(quarters) == 4
+    annual = parse_tapetide_financials(fin_payload)
+    assert annual[-1].diluted_eps == pytest.approx(7.2)
+    assert annual[-1].basic_eps == pytest.approx(7.5)
+
+    for folder in ("financials", "shareholding", "pledge", "corp_actions", "prices"):
+        (tmp_path / folder).mkdir(parents=True)
+    (tmp_path / "financials" / "ENRCO_consolidated.json").write_text(
+        json.dumps(fin_payload), encoding="utf-8"
+    )
+    (tmp_path / "financials" / "ENRCO_standalone.json").write_text(
+        json.dumps(fin_payload), encoding="utf-8"
+    )
+    (tmp_path / "shareholding" / "ENRCO.json").write_text(
+        json.dumps(
+            {
+                "data": [
+                    {
+                        "total_shares": 20_000_000,
+                        "warrants_shares": 1_000_000,
+                        "data": {"Promoters": {"Mar 2024": "55.0"}},
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "pledge" / "ENRCO.json").write_text(
+        json.dumps({"data": {"latest_pledged_pct_of_promoter_holding": "0.0"}}),
+        encoding="utf-8",
+    )
+    (tmp_path / "corp_actions" / "ENRCO.json").write_text(
+        json.dumps({"data": []}), encoding="utf-8"
+    )
+    (tmp_path / "prices" / "ENRCO.json").write_text(
+        json.dumps(
+            {
+                "data": [
+                    {"date": "2024-03-27", "close": 480.0, "volume": 10000},
+                    {"date": "2024-03-28", "close": 500.0, "volume": 12000},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    settings = load_settings("config/settings.yaml")
+    companies, _ = load_fundamentals_for_universe(
+        [{"ticker": "ENRCO", "sector": "Capital Goods", "is_bfsi": False}],
+        source="tapetide",
+        as_of_date=date(2024, 4, 1),
+        settings=settings,
+        tapetide_client=StubTapetideClient(fixture_dir=tmp_path),
+    )
+    comp = companies[0]
+    assert comp.cmp == pytest.approx(500.0)
+    assert comp.basic_shares == pytest.approx(20_000_000.0)
+    assert comp.pending_convertible_shares == pytest.approx(1_000_000.0)
+    assert comp.basic_mcap_cr == pytest.approx(1000.0)
+    assert comp.ttm_period is not None
+    assert len(comp.quarterly_periods) == 4
+
+
+def test_demerger_side_queue_and_subsector_pcr_and_coverage_flags() -> None:
+    settings = load_settings("config/settings.yaml")
+    main_co = _make_clean_non_bfsi("MAIN1", "Capital Goods", roce=24.0)
+    demerger_co = _make_clean_non_bfsi("DEM1", "Chemicals", is_demerger=True)
+    demerger_bfsi = CompanyFundamentals(
+        ticker="DEMBANK",
+        sector="Financial Services",
+        value_chain_theme="LENDING_BANKS",
+        is_bfsi=True,
+        is_demerger_queue=True,
+        cmp=500.0,
+        basic_shares=10_000_000.0,
+        promoter_holding_pct=40.0,
+        promoter_pledge_pct=0.0,
+        lender_periods=[
+            LenderPeriodMetrics(
+                period_label="FY24",
+                period_end=date(2024, 3, 31),
+                gnpa_pct=1.8,
+                nnpa_pct=0.5,
+                pcr_pct=72.0,
+                credit_cost_pct=0.6,
+                roe_pct=16.0,
+                roa_pct=1.7,
+                nim_pct=4.0,
+                tier1_pct=15.0,
+                net_worth=400.0,
+                pat=60.0,
+            )
+        ],
+    )
+    bank_a = CompanyFundamentals(
+        ticker="BANKA",
+        sector="Financial Services",
+        value_chain_theme="LENDING_BANKS",
+        is_bfsi=True,
+        promoter_holding_pct=30.0,
+        promoter_pledge_pct=0.0,
+        lender_periods=[
+            LenderPeriodMetrics(period_label="FY24", period_end=date(2024, 3, 31), pcr_pct=80.0)
+        ],
+    )
+    nbfc_a = CompanyFundamentals(
+        ticker="NBFCA",
+        sector="Financial Services",
+        value_chain_theme="LENDING_NBFC_HFC",
+        is_bfsi=True,
+        promoter_holding_pct=50.0,
+        promoter_pledge_pct=0.0,
+        lender_periods=[
+            LenderPeriodMetrics(period_label="FY24", period_end=date(2024, 3, 31), pcr_pct=60.0)
+        ],
+    )
+    insurer = CompanyFundamentals(
+        ticker="INS1",
+        sector="Financial Services",
+        value_chain_theme="INSURANCE",
+        is_bfsi=True,
+        promoter_holding_pct=55.0,
+        promoter_pledge_pct=0.0,
+        standalone_periods=[
+            AnnualFinancialPeriod(
+                period_label="FY24",
+                period_end=date(2024, 3, 31),
+                revenue=5000.0,
+                pat=400.0,
+                equity=3000.0,
+            )
+        ],
+    )
+    sparse_co = CompanyFundamentals(ticker="SPARSE", sector="Capital Goods", is_bfsi=False)
+
+    rows = score_fundamentals(
+        "FY27_Q3",
+        [main_co, demerger_co, demerger_bfsi, bank_a, nbfc_a, insurer, sparse_co],
+        settings,
+        target_pool_size=10,
+    )
+    by_t = {r.ticker: r for r in rows}
+    assert by_t["DEM1"].quant_rank is None
+    assert by_t["DEM1"].side_queue_rank is not None
+    assert by_t["DEM1"].selection_reason == "DEMERGER_SIDE_QUEUE"
+    assert by_t["DEMBANK"].quant_rank is None
+    assert by_t["DEMBANK"].side_queue_rank is not None
+    assert by_t["NBFCA"].disqualified is False
+    assert by_t["INS1"].disqualified is False
+    assert "MISSING_FINANCIAL_PERIODS" in by_t["SPARSE"].data_coverage_flags
+    assert by_t["SPARSE"].blended_rank_score is not None
+    assert by_t["MAIN1"].blended_rank_score is not None
+    assert by_t["SPARSE"].blended_rank_score < by_t["MAIN1"].blended_rank_score
+
+
+def test_granular_bfsi_sector_feeder_caps() -> None:
+    cfg = load_settings("config/settings.yaml").quant.model_copy(update={"sector_feeder_cap": 1})
+    rows = [
+        QuantMetricRow(
+            quarter_id="FY27_Q3",
+            ticker="BANK1",
+            is_bfsi=True,
+            is_demerger_queue=False,
+            in_portfolio=False,
+            sector="Financial Services",
+            value_chain_theme="LENDING_BANKS",
+            basis="STANDALONE",
+            quant_rank=1,
+            blended_rank_score=95.0,
+        ),
+        QuantMetricRow(
+            quarter_id="FY27_Q3",
+            ticker="NBFC1",
+            is_bfsi=True,
+            is_demerger_queue=False,
+            in_portfolio=False,
+            sector="Financial Services",
+            value_chain_theme="LENDING_NBFC_HFC",
+            basis="STANDALONE",
+            quant_rank=2,
+            blended_rank_score=90.0,
+        ),
+        QuantMetricRow(
+            quarter_id="FY27_Q3",
+            ticker="BANK2",
+            is_bfsi=True,
+            is_demerger_queue=False,
+            in_portfolio=False,
+            sector="Financial Services",
+            value_chain_theme="LENDING_BANKS",
+            basis="STANDALONE",
+            quant_rank=3,
+            blended_rank_score=85.0,
+        ),
+    ]
+    capped = apply_sector_caps(rows, cfg, target_pool_size=10)
+    by_t = {r.ticker: r for r in capped}
+    assert by_t["BANK1"].selected_for_shortlist is True
+    assert by_t["NBFC1"].selected_for_shortlist is True
+    assert by_t["BANK2"].selected_for_shortlist is False
+    assert by_t["BANK2"].selection_reason == "SECTOR_CAP_EXCEEDED"
+
+
+def test_quant_config_freeze_check() -> None:
+    from src.config import compare_quarter_ids, compute_quant_config_hash
+    from src.quant.pipeline import check_quant_freeze
+
+    settings = load_settings("config/settings.yaml")
+    h1 = compute_quant_config_hash(settings.quant)
+    changed = settings.quant.model_copy(update={"sector_feeder_cap": 9})
+    h2 = compute_quant_config_hash(changed)
+    assert h1 != h2
+    assert compare_quarter_ids("FY27_Q3", "FY28_Q2") == -1
+    assert compare_quarter_ids("FY28_Q3", "FY28_Q2") == 1
+    prev = {"config_hash": h1, "frozen_until_quarter": "FY28_Q2"}
+    assert check_quant_freeze(prev, "FY27_Q3", h1) == []
+    warnings = check_quant_freeze(prev, "FY27_Q4", h2)
+    assert len(warnings) == 1
+    assert "QUANT_FREEZE_VIOLATION" in warnings[0]
+    assert check_quant_freeze(prev, "FY28_Q3", h2) == []
+
+
+def test_op_margin_impacts_non_bfsi_quality_score() -> None:
+    settings = load_settings("config/settings.yaml")
+    high_margin = _make_clean_non_bfsi("HIGHM", "Capital Goods", roce=20.0)
+    low_margin = _make_clean_non_bfsi("LOWM", "Capital Goods", roce=20.0)
+    high_margin = high_margin.model_copy(
+        update={
+            "standalone_periods": [
+                p.model_copy(update={"ebitda": p.revenue * 0.35 if p.revenue else None})
+                for p in high_margin.standalone_periods
+            ]
+        }
+    )
+    low_margin = low_margin.model_copy(
+        update={
+            "standalone_periods": [
+                p.model_copy(update={"ebitda": p.revenue * 0.12 if p.revenue else None})
+                for p in low_margin.standalone_periods
+            ]
+        }
+    )
+    rows = score_fundamentals("FY27_Q3", [high_margin, low_margin], settings, target_pool_size=10)
+    by_t = {r.ticker: r for r in rows}
+    assert by_t["HIGHM"].quality_score is not None
+    assert by_t["LOWM"].quality_score is not None
+    assert by_t["HIGHM"].quality_score > by_t["LOWM"].quality_score
+
+
+def test_350_stock_dry_run_scale_and_caps() -> None:
+    settings = load_settings("config/settings.yaml")
+    sectors = [
+        "Capital Goods",
+        "Healthcare",
+        "Information Technology",
+        "Chemicals",
+        "Auto Components",
+        "Consumer Durables",
+        "Power",
+        "Textiles",
+        "Materials",
+        "Metals & Mining",
+        "Services",
+        "Telecommunication",
+    ]
+    companies: list[CompanyFundamentals] = []
+    for idx in range(350):
+        sector = sectors[idx % len(sectors)]
+        if idx % 10 == 0:
+            companies.append(_make_clean_non_bfsi(f"BAD_{idx}", sector, promoter_pledge_pct=35.0))
+        elif idx % 35 == 0:
+            companies.append(_make_clean_non_bfsi(f"DEM_{idx}", sector, is_demerger=True))
+        elif idx % 7 == 0:
+            theme = "LENDING_BANKS" if idx % 14 == 0 else "LENDING_NBFC_HFC"
+            companies.append(
+                CompanyFundamentals(
+                    ticker=f"FIN_{idx}",
+                    sector="Financial Services",
+                    value_chain_theme=theme,
+                    is_bfsi=True,
+                    cmp=500.0 + idx,
+                    basic_shares=20_000_000.0,
+                    promoter_holding_pct=45.0,
+                    promoter_pledge_pct=0.0,
+                    lender_periods=[
+                        LenderPeriodMetrics(
+                            period_label="FY23",
+                            period_end=date(2023, 3, 31),
+                            gnpa_pct=2.2,
+                            nnpa_pct=0.7,
+                            pcr_pct=68.0,
+                            credit_cost_pct=0.7,
+                            roa_pct=2.0,
+                            roe_pct=15.0 + (idx % 6),
+                            nim_pct=4.5,
+                            tier1_pct=15.5,
+                            advances=10000.0,
+                            net_worth=2000.0,
+                            pat=300.0,
+                        ),
+                        LenderPeriodMetrics(
+                            period_label="FY24",
+                            period_end=date(2024, 3, 31),
+                            gnpa_pct=2.0,
+                            nnpa_pct=0.6,
+                            pcr_pct=70.0,
+                            credit_cost_pct=0.65,
+                            roa_pct=2.1,
+                            roe_pct=16.0 + (idx % 6),
+                            nim_pct=4.7,
+                            tier1_pct=16.0,
+                            advances=12200.0,
+                            net_worth=2400.0,
+                            pat=380.0,
+                        ),
+                    ],
+                )
+            )
+        else:
+            companies.append(
+                _make_clean_non_bfsi(
+                    f"CO_{idx}",
+                    sector,
+                    roce=14.0 + (idx % 20),
+                    rev_growth=1.08 + (idx % 12) * 0.02,
+                    cmp=400.0 + (idx % 15) * 80.0,
+                )
+            )
+
+    rows = score_fundamentals("FY27_Q3", companies, settings)
+    selected = [r for r in rows if r.selected_for_shortlist]
+    assert (
+        settings.quant.shortlist_target_min <= len(selected) <= settings.quant.shortlist_target_max
+    )
+    from collections import Counter
+
+    bucket_counts = Counter(
+        f"{r.sector}::{r.value_chain_theme}" if r.sector == "Financial Services" else r.sector
+        for r in selected
+    )
+    assert all(count <= settings.quant.sector_feeder_cap for count in bucket_counts.values())
+    assert all(not r.is_demerger_queue for r in selected)
+    assert any(r.selection_reason == "DEMERGER_SIDE_QUEUE" for r in rows)

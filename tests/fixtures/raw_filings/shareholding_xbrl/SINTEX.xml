@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xbrli:xbrl
+    xmlns:xbrli="http://www.xbrl.org/2003/instance"
+    xmlns:xbrldi="http://xbrl.org/2006/xbrldi"
+    xmlns:in-bse-shp="http://www.bseindia.com/xbrl/shp/2020-03-31/in-bse-shp">
+  <xbrli:context id="MainI">
+    <xbrli:entity>
+      <xbrli:identifier scheme="http://www.bseindia.com">SINTEX</xbrli:identifier>
+    </xbrli:entity>
+    <xbrli:period>
+      <xbrli:instant>2018-03-31</xbrli:instant>
+    </xbrli:period>
+  </xbrli:context>
+  <xbrli:context id="TotalShareholdingI">
+    <xbrli:entity>
+      <xbrli:identifier scheme="http://www.bseindia.com">SINTEX</xbrli:identifier>
+      <xbrli:segment>
+        <xbrldi:explicitMember dimension="in-bse-shp:ShareholdingPatternAxis">in-bse-shp:TotalShareholdingPatternMember</xbrldi:explicitMember>
+      </xbrli:segment>
+    </xbrli:entity>
+    <xbrli:period>
+      <xbrli:instant>2018-03-31</xbrli:instant>
+    </xbrli:period>
+  </xbrli:context>
+  <xbrli:context id="PromoterI">
+    <xbrli:entity>
+      <xbrli:identifier scheme="http://www.bseindia.com">SINTEX</xbrli:identifier>
+      <xbrli:segment>
+        <xbrldi:explicitMember dimension="in-bse-shp:CategoriesOfShareholdersAxis">in-bse-shp:PromoterAndPromoterGroupMember</xbrldi:explicitMember>
+      </xbrli:segment>
+    </xbrli:entity>
+    <xbrli:period>
+      <xbrli:instant>2018-03-31</xbrli:instant>
+    </xbrli:period>
+  </xbrli:context>
+  <xbrli:context id="PublicI">
+    <xbrli:entity>
+      <xbrli:identifier scheme="http://www.bseindia.com">SINTEX</xbrli:identifier>
+      <xbrli:segment>
+        <xbrldi:explicitMember dimension="in-bse-shp:CategoriesOfShareholdersAxis">in-bse-shp:NonPromoterPublicMember</xbrldi:explicitMember>
+      </xbrli:segment>
+    </xbrli:entity>
+    <xbrli:period>
+      <xbrli:instant>2018-03-31</xbrli:instant>
+    </xbrli:period>
+  </xbrli:context>
+  <in-bse-shp:Symbol contextRef="MainI">SINTEX</in-bse-shp:Symbol>
+  <in-bse-shp:DateOfReport contextRef="MainI">2018-03-31</in-bse-shp:DateOfReport>
+  <in-bse-shp:NumberOfFullyPaidUpEquityShares contextRef="TotalShareholdingI">594000000</in-bse-shp:NumberOfFullyPaidUpEquityShares>
+  <in-bse-shp:NumberOfSharesUnderlyingOutstandingWarrants contextRef="TotalShareholdingI">45000000</in-bse-shp:NumberOfSharesUnderlyingOutstandingWarrants>
+  <in-bse-shp:NumberOfSharesUnderlyingOutstandingWarrants contextRef="PublicI">999999999</in-bse-shp:NumberOfSharesUnderlyingOutstandingWarrants>
+  <in-bse-shp:NumberOfSharesUnderlyingOutstandingConvertibleSecurities contextRef="TotalShareholdingI">20000000</in-bse-shp:NumberOfSharesUnderlyingOutstandingConvertibleSecurities>
+  <in-bse-shp:ShareholdingAsAPercentageOfTotalNumberOfSharesOfPromoterAndPromoterGroup contextRef="PromoterI">33.4</in-bse-shp:ShareholdingAsAPercentageOfTotalNumberOfSharesOfPromoterAndPromoterGroup>
+  <in-bse-shp:NumberOfSharesHeldByPromoterAndPromoterGroup contextRef="PromoterI">198396000</in-bse-shp:NumberOfSharesHeldByPromoterAndPromoterGroup>
+  <in-bse-shp:NumberOfSharesPledgedOrOtherwiseEncumbered contextRef="PromoterI">155740860</in-bse-shp:NumberOfSharesPledgedOrOtherwiseEncumbered>
+</xbrli:xbrl>

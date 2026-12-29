@@ -673,14 +673,65 @@ class TapetideMCPClient:
 class TapetideRESTClient:
     mode = "rest"
 
-    def __init__(self, config: TapetideConfig) -> None:
+    def __init__(
+        self,
+        config: TapetideConfig,
+        *,
+        token: str | None = None,
+        client: httpx.Client | None = None,
+    ) -> None:
         self._config = config
-
-    def _raise_stub(self, operation: str) -> TapetideSubscriptionRequiredError:
-        return TapetideSubscriptionRequiredError(
-            f"Tapetide REST '{operation}' requires a Pro+ subscription "
-            f"(base URL {self._config.rest_base_url}); wire endpoints after purchase."
+        self._token = token if token is not None else os.environ.get(config.token_env, "")
+        self._fixture_dir = Path(config.fixture_dir)
+        self._owns_client = client is None
+        self._client = client or httpx.Client(
+            base_url=config.rest_base_url.rstrip("/"),
+            timeout=config.timeout_seconds,
+            follow_redirects=True,
         )
+        self._last_call_ts = 0.0
+
+    def _require_token(self) -> str:
+        if not self._token.strip():
+            raise TapetideSubscriptionRequiredError(
+                f"Environment variable {self._config.token_env} is not set. "
+                "Provide a Tapetide Pro+ bearer token or keep tapetide.mode='stub'."
+            )
+        return self._token.strip()
+
+    def _throttle(self) -> None:
+        interval = self._config.rate_limit_seconds
+        if interval <= 0:
+            return
+        elapsed = time.monotonic() - self._last_call_ts
+        if elapsed < interval:
+            time.sleep(interval - elapsed)
+        self._last_call_ts = time.monotonic()
+
+    def _write_cache(self, path: Path, payload: dict[str, Any]) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+    def _get(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        token = self._require_token()
+        self._throttle()
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/json",
+        }
+        resp = self._client.get(path, params=params, headers=headers)
+        if resp.status_code in {401, 402, 403}:
+            raise TapetideSubscriptionRequiredError(
+                f"Tapetide REST GET {path} refused (HTTP {resp.status_code}): {resp.text[:200]}"
+            )
+        if resp.status_code >= 400:
+            raise TapetideError(
+                f"Tapetide REST GET {path} failed (HTTP {resp.status_code}): {resp.text[:200]}"
+            )
+        parsed = resp.json()
+        if not isinstance(parsed, dict):
+            raise TapetideError(f"Tapetide REST GET {path} returned non-object JSON payload")
+        return parsed
 
     def screen_by_mcap(
         self,
@@ -688,10 +739,42 @@ class TapetideRESTClient:
         max_rank: int,
         page_size: int = 50,
     ) -> list[TapetideScreenerRow]:
-        raise self._raise_stub("screen_by_mcap")
+        collected: list[TapetideScreenerRow] = []
+        start_page = max(1, ((min_rank - 1) // page_size) + 1)
+        end_page = ((max_rank - 1) // page_size) + 1
+        for page in range(start_page, end_page + 1):
+            payload = self._get(
+                "/v1/screener",
+                params={
+                    "query": "Market Capitalization > 0",
+                    "sort": "Market Capitalization",
+                    "order": "desc",
+                    "limit": page_size,
+                    "page": page,
+                },
+            )
+            page_rows, _ = parse_screen_stocks_response(payload, nse_only=True)
+            offset = (page - 1) * page_size
+            for idx, row in enumerate(page_rows, start=1):
+                rank = offset + idx
+                if min_rank <= rank <= max_rank:
+                    collected.append(row.model_copy(update={"mcap_rank": rank}))
+        self._write_cache(
+            self._fixture_dir / "screen_stocks.json",
+            {
+                "results": [r.model_dump(mode="json") for r in collected],
+                "total_results": len(collected),
+            },
+        )
+        return collected
 
     def get_stock_metadata(self, ticker: str) -> TapetideStockMetadata | None:
-        raise self._raise_stub(f"get_stock_metadata({ticker})")
+        symbol = ticker.strip().upper()
+        payload = self._get("/v1/stocks/search", params={"query": symbol})
+        self._write_cache(self._fixture_dir / "metadata" / f"{symbol}.json", payload)
+        if isinstance(payload.get("data"), list):
+            return parse_search_stocks_response(payload, symbol)
+        return parse_company_profile_response(payload, symbol)
 
     def get_price_history(
         self,
@@ -699,14 +782,28 @@ class TapetideRESTClient:
         days: int = 120,
         interval: str = "daily",
     ) -> list[TapetidePriceBar]:
-        raise self._raise_stub(f"get_price_history({ticker})")
+        symbol = ticker.strip().upper()
+        payload = self._get(
+            f"/v1/stocks/{symbol}/prices",
+            params={"days": days, "interval": interval},
+        )
+        self._write_cache(self._fixture_dir / "prices" / f"{symbol}.json", payload)
+        return parse_price_history_response(payload)
 
     def get_identifiers_asof(
         self,
         ticker: str,
         as_of_date: date,
     ) -> dict[str, str] | None:
-        raise self._raise_stub(f"get_identifiers_asof({ticker})")
+        symbol = ticker.strip().upper()
+        payload = self._get(
+            f"/v1/stocks/{symbol}/identifiers",
+            params={"date": as_of_date.isoformat()},
+        )
+        self._write_cache(self._fixture_dir / "identifiers" / f"{symbol}.json", payload)
+        raw_data = payload.get("data")
+        data = raw_data if isinstance(raw_data, dict) else payload
+        return {str(k): str(v) for k, v in data.items() if v is not None}
 
     def get_financials(
         self,
@@ -717,16 +814,36 @@ class TapetideRESTClient:
         periods: int = 10,
         as_of: date | None = None,
     ) -> dict[str, Any]:
-        raise self._raise_stub(f"get_financials({ticker})")
+        symbol = ticker.strip().upper()
+        params: dict[str, Any] = {"basis": basis, "periods": periods}
+        if section is not None:
+            params["section"] = section
+        if as_of is not None:
+            params["as_of"] = as_of.isoformat()
+        payload = self._get(f"/v1/stocks/{symbol}/financials", params=params)
+        cache_name = (
+            f"{symbol}_{basis}.json" if section is None else f"{symbol}_{basis}_{section}.json"
+        )
+        self._write_cache(self._fixture_dir / "financials" / cache_name, payload)
+        return payload
 
     def get_shareholding(self, ticker: str) -> dict[str, Any]:
-        raise self._raise_stub(f"get_shareholding({ticker})")
+        symbol = ticker.strip().upper()
+        payload = self._get(f"/v1/stocks/{symbol}/shareholding")
+        self._write_cache(self._fixture_dir / "shareholding" / f"{symbol}.json", payload)
+        return payload
 
     def get_promoter_pledge(self, ticker: str, *, quarters: int = 12) -> dict[str, Any]:
-        raise self._raise_stub(f"get_promoter_pledge({ticker})")
+        symbol = ticker.strip().upper()
+        payload = self._get(f"/v1/stocks/{symbol}/pledge", params={"quarters": quarters})
+        self._write_cache(self._fixture_dir / "pledge" / f"{symbol}.json", payload)
+        return payload
 
     def get_corporate_actions(self, ticker: str, *, limit: int = 50) -> dict[str, Any]:
-        raise self._raise_stub(f"get_corporate_actions({ticker})")
+        symbol = ticker.strip().upper()
+        payload = self._get(f"/v1/stocks/{symbol}/corporate-actions", params={"limit": limit})
+        self._write_cache(self._fixture_dir / "corp_actions" / f"{symbol}.json", payload)
+        return payload
 
     def get_lender_metrics(
         self,
@@ -735,10 +852,19 @@ class TapetideRESTClient:
         basis: str | None = None,
         as_of: date | None = None,
     ) -> dict[str, Any]:
-        raise self._raise_stub(f"get_lender_metrics({ticker})")
+        symbol = ticker.strip().upper()
+        params: dict[str, Any] = {}
+        if basis is not None:
+            params["basis"] = basis
+        if as_of is not None:
+            params["as_of"] = as_of.isoformat()
+        payload = self._get(f"/v1/stocks/{symbol}/lender-metrics", params=params)
+        self._write_cache(self._fixture_dir / "lender_metrics" / f"{symbol}.json", payload)
+        return payload
 
     def close(self) -> None:
-        return None
+        if self._owns_client:
+            self._client.close()
 
 
 def create_tapetide_client(config: TapetideConfig) -> TapetideClient:
