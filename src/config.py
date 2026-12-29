@@ -94,9 +94,7 @@ class CompositeWeightsConfig(BaseModel):
             + self.reinvestment_weight
         )
         if abs(pillar_sum - 1.0) > 1e-6:
-            raise ValueError(
-                f"composite pillar weights must equal 1.0 (got {pillar_sum})"
-            )
+            raise ValueError(f"composite pillar weights must equal 1.0 (got {pillar_sum})")
         return self
 
 

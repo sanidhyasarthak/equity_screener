@@ -21,7 +21,6 @@ def apply_sector_caps(
     results: dict[str, QuantMetricRow] = {}
     selected_count = 0
 
-    # Step 1: Force-include existing portfolio holdings regardless of rank/disqualifier
     for row in rows:
         if row.in_portfolio:
             reason = (
@@ -35,7 +34,6 @@ def apply_sector_caps(
             sector_counts[row.sector] += 1
             selected_count += 1
 
-    # Step 2: Select non-disqualified candidates in quant_rank order respecting sector cap
     ordered = sorted(
         (r for r in rows if r.ticker not in results),
         key=lambda r: (

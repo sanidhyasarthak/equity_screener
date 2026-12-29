@@ -342,7 +342,7 @@ def test_build_universe_hybrid_falls_back_when_stubbed(tmp_path: Path, monkeypat
     monkeypatch.setattr(
         ub,
         "_fetch_nse_records",
-        lambda *args, **kwargs: ([sample_record], "NSE_FULL_MCAP"),
+        lambda *_args, **_kwargs: ([sample_record], "NSE_FULL_MCAP"),
     )
     result = build_universe(
         quarter_id="FY27_Q3",

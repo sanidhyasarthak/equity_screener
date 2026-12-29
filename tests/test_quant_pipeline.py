@@ -126,9 +126,7 @@ def test_zero_promoter_exempt_from_pledge_filter() -> None:
 
 
 def test_sector_feeder_cap_and_portfolio_carryover() -> None:
-    cfg = load_settings("config/settings.yaml").quant.model_copy(
-        update={"sector_feeder_cap": 2}
-    )
+    cfg = load_settings("config/settings.yaml").quant.model_copy(update={"sector_feeder_cap": 2})
     rows = [
         QuantMetricRow(
             quarter_id="FY27_Q3",
@@ -179,7 +177,6 @@ def test_sector_feeder_cap_and_portfolio_carryover() -> None:
     assert by_t["HOLD1"].selected_for_shortlist is True
     assert by_t["HOLD1"].selection_reason == "PORTFOLIO_CARRYOVER"
     assert by_t["CG1"].selected_for_shortlist is True
-    # HOLD1 + CG1 already hit sector_feeder_cap=2 for Capital Goods
     assert by_t["CG2"].selected_for_shortlist is False
     assert by_t["CG2"].selection_reason == "SECTOR_CAP_EXCEEDED"
     assert by_t["IT1"].selected_for_shortlist is True

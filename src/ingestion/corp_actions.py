@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import re
 import xml.etree.ElementTree as ET
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +13,7 @@ from src.ingestion.tapetide_client import (
     TapetideClient,
     TapetideSubscriptionRequiredError,
 )
+from src.utils import parse_date, parse_float, strip_xml_ns
 
 _DEMERGER_KEYWORDS = (
     "demerger",
@@ -43,6 +44,73 @@ _EQUITY_RAISE_KEYWORDS = (
     "follow-on",
 )
 
+_BASIC_TAGS = frozenset(
+    {
+        "numberofequityshares",
+        "numberoffullypaidupequityshares",
+        "numberofsharesheldindematerializedform",
+        "totalnumberofshares",
+        "totalshares",
+        "basicshares",
+    }
+)
+_WARRANT_TAGS = frozenset(
+    {
+        "numberofsharesunderlyingoutstandingwarrants",
+        "sharesunderlyingwarrants",
+        "outstandingwarrants",
+        "warrantsshares",
+        "numberofwarrants",
+    }
+)
+_CONV_TAGS = frozenset(
+    {
+        "numberofsharesunderlyingoutstandingconvertiblesecurities",
+        "numberofsharesunderlyingoutstandingconvertiblesecuritiesincludingwarrants",
+        "sharesunderlyingconvertiblesecurities",
+        "convertiblesecuritiesshares",
+        "ccdshares",
+        "ocdshares",
+    }
+)
+_ESOP_TAGS = frozenset(
+    {
+        "numberofsharesunderlyingesops",
+        "esopshares",
+    }
+)
+_PROMOTER_PCT_TAGS = frozenset(
+    {
+        "shareholdingasapercentageoftotalnumberofsharesofpromoterandpromotergroup",
+        "promoterandpromotergroupshareholdingpercentage",
+        "promoterholdingpct",
+        "promoterpercentage",
+    }
+)
+_PROMOTER_SHARES_TAGS = frozenset(
+    {
+        "numberofsharesheldbypromoterandpromotergroup",
+        "promoterandpromotergroupshares",
+        "promotershares",
+    }
+)
+_PLEDGED_SHARES_TAGS = frozenset(
+    {
+        "numberofsharespledgedorotherwiseencumbered",
+        "numberofsharespledgedorotherwiseencumberedbypromoter",
+        "promoterpledgedshares",
+        "pledgedshares",
+    }
+)
+_PLEDGE_PCT_TAGS = frozenset(
+    {
+        "percentageofsharespledgedorotherwiseencumberedasapercentageofpromoterholding",
+        "asapercentageoftotalsharesheldbypromoter",
+        "promoterpledgepct",
+        "pledgepct",
+    }
+)
+
 
 class CorporateActionEvent(BaseModel):
     ticker: str
@@ -71,42 +139,6 @@ class CorporateActionsSummary(BaseModel):
     shareholding: ShareholdingDilutionInfo | None = None
 
 
-def _strip_ns(tag: str) -> str:
-    return tag.split("}", 1)[-1] if "}" in tag else tag
-
-
-def _parse_float(value: Any) -> float | None:
-    if value is None:
-        return None
-    if isinstance(value, (int, float)):
-        return float(value)
-    text = str(value).strip().replace(",", "").replace("%", "").replace("₹", "")
-    if not text or text in {"-", "--", "NA", "N/A", "null", "None"}:
-        return None
-    try:
-        return float(text)
-    except ValueError:
-        return None
-
-
-def _parse_date(value: Any) -> date | None:
-    if value is None:
-        return None
-    if isinstance(value, datetime):
-        return value.date()
-    if isinstance(value, date):
-        return value
-    text = str(value).strip()
-    if not text or text in {"-", "NA", "N/A", "null", "None"}:
-        return None
-    for fmt in ("%Y-%m-%d", "%d-%b-%Y", "%d-%B-%Y", "%d/%m/%Y", "%d-%m-%Y"):
-        try:
-            return datetime.strptime(text[:10] if fmt == "%Y-%m-%d" else text, fmt).date()
-        except ValueError:
-            continue
-    return None
-
-
 def classify_corporate_action(purpose: str) -> str:
     lower = (purpose or "").strip().lower()
     if not lower:
@@ -127,7 +159,7 @@ def parse_corporate_actions_events(
     lookback_months: int = 36,
 ) -> CorporateActionsSummary:
     symbol = ticker.strip().upper()
-    cutoff = as_of_date - timedelta(days=int(round(lookback_months * 30.4375)))
+    cutoff = as_of_date - timedelta(days=round(lookback_months * 30.4375))
     demerger_events: list[CorporateActionEvent] = []
     equity_raise_events: list[CorporateActionEvent] = []
 
@@ -142,9 +174,7 @@ def parse_corporate_actions_events(
             or item.get("event")
             or ""
         ).strip()
-        ex_date = _parse_date(
-            item.get("ex_date") or item.get("date") or item.get("record_date")
-        )
+        ex_date = parse_date(item.get("ex_date") or item.get("date") or item.get("record_date"))
         if ex_date is not None and (ex_date < cutoff or ex_date > as_of_date):
             continue
         category = str(item.get("category") or "").strip().upper()
@@ -185,60 +215,8 @@ def parse_shareholding_xbrl_xml(xml_text: str, ticker: str = "") -> Shareholding
     promoter_pledged_shares = 0.0
     promoter_pledge_pct: float | None = None
 
-    _BASIC_TAGS = {
-        "numberofequityshares",
-        "numberoffullypaidupequityshares",
-        "numberofsharesheldindematerializedform",
-        "totalnumberofshares",
-        "totalshares",
-        "basicshares",
-        "numberofequitysharesunderlying",
-    }
-    _WARRANT_TAGS = {
-        "numberofsharesunderlyingoutstandingwarrants",
-        "sharesunderlyingwarrants",
-        "outstandingwarrants",
-        "warrantsshares",
-        "numberofwarrants",
-    }
-    _CONV_TAGS = {
-        "numberofsharesunderlyingoutstandingconvertiblesecurities",
-        "numberofsharesunderlyingoutstandingconvertiblesecuritiesincludingwarrants",
-        "sharesunderlyingconvertiblesecurities",
-        "convertiblesecuritiesshares",
-        "ccdshares",
-        "ocdshares",
-    }
-    _ESOP_TAGS = {
-        "numberofsharesunderlyingesops",
-        "esopshares",
-    }
-    _PROMOTER_PCT_TAGS = {
-        "shareholdingasapercentageoftotalnumberofsharesofpromoterandpromotergroup",
-        "promoterandpromotergroupshareholdingpercentage",
-        "promoterholdingpct",
-        "promoterpercentage",
-    }
-    _PROMOTER_SHARES_TAGS = {
-        "numberofsharesheldbypromoterandpromotergroup",
-        "promoterandpromotergroupshares",
-        "promotershares",
-    }
-    _PLEDGED_SHARES_TAGS = {
-        "numberofsharespledgedorotherwiseencumbered",
-        "numberofsharespledgedorotherwiseencumberedbypromoter",
-        "promoterpledgedshares",
-        "pledgedshares",
-    }
-    _PLEDGE_PCT_TAGS = {
-        "percentageofsharespledgedorotherwiseencumberedasapercentageofpromoterholding",
-        "asapercentageoftotalsharesheldbypromoter",
-        "promoterpledgepct",
-        "pledgepct",
-    }
-
     for elem in root.iter():
-        tag = _strip_ns(elem.tag).lower()
+        tag = strip_xml_ns(elem.tag).lower()
         text = (elem.text or "").strip()
         if not text:
             continue
@@ -249,10 +227,10 @@ def parse_shareholding_xbrl_xml(xml_text: str, ticker: str = "") -> Shareholding
             tag in {"dateofreport", "periodenddate", "quarterend", "enddate"}
             and quarter_end is None
         ):
-            quarter_end = _parse_date(text)
+            quarter_end = parse_date(text)
             continue
 
-        val = _parse_float(text)
+        val = parse_float(text, strip_percent=True)
         if val is None:
             continue
 
@@ -260,19 +238,22 @@ def parse_shareholding_xbrl_xml(xml_text: str, ticker: str = "") -> Shareholding
         is_promoter_ctx = ("promoter" in ctx) and ("nonpromoter" not in ctx)
         is_total_ctx = not ctx or "total" in ctx or "shareholdingpattern" in ctx
 
-        if tag in _WARRANT_TAGS and (is_total_ctx or "total" not in ctx):
+        if tag in _WARRANT_TAGS:
             warrant_shares = max(warrant_shares, val)
-        elif tag in _CONV_TAGS and (is_total_ctx or "total" not in ctx):
+        elif tag in _CONV_TAGS:
             if "includingwarrants" in tag:
                 explicit_pending = max(explicit_pending, val)
             else:
                 convertible_shares = max(convertible_shares, val)
         elif tag in _ESOP_TAGS:
             esop_shares = max(esop_shares, val)
-        elif tag in _BASIC_TAGS and "promoter" not in tag and "public" not in tag:
-            if is_total_ctx or not basic_shares_candidates:
-                if "numberofequitysharesunderlying" != tag:
-                    basic_shares_candidates.append(val)
+        elif (
+            tag in _BASIC_TAGS
+            and "promoter" not in tag
+            and "public" not in tag
+            and (is_total_ctx or not basic_shares_candidates)
+        ):
+            basic_shares_candidates.append(val)
         elif tag in _PROMOTER_PCT_TAGS:
             promoter_holding_pct = val
         elif tag in _PROMOTER_SHARES_TAGS:
@@ -321,11 +302,11 @@ def parse_tapetide_shareholding_and_pledge(
     if isinstance(shp_payload, dict):
         pp = shp_payload.get("promoter_pledge")
         if isinstance(pp, dict):
-            val = _parse_float(pp.get("pct_of_promoter_holding"))
+            val = parse_float(pp.get("pct_of_promoter_holding"), strip_percent=True)
             if val is not None:
                 promoter_pledge_pct = val
             if quarter_end is None:
-                quarter_end = _parse_date(pp.get("as_of_date"))
+                quarter_end = parse_date(pp.get("as_of_date"))
 
         data_list = shp_payload.get("data")
         if isinstance(data_list, list) and data_list:
@@ -338,20 +319,20 @@ def parse_tapetide_shareholding_and_pledge(
                         prom_row = row
                         break
                 if prom_row:
-                    # Pick latest non-null value
-                    items = list(prom_row.items())
-                    for period_label, raw_val in reversed(items):
-                        parsed = _parse_float(raw_val)
+                    for period_label, raw_val in reversed(prom_row.items()):
+                        parsed = parse_float(raw_val, strip_percent=True)
                         if parsed is not None:
                             promoter_holding_pct = parsed
                             if quarter_end is None:
-                                quarter_end = _parse_date(period_label)
+                                quarter_end = parse_date(period_label)
                             break
 
     if isinstance(pledge_payload, dict):
         pdata = pledge_payload.get("data")
         if isinstance(pdata, dict):
-            val = _parse_float(pdata.get("latest_pledged_pct_of_promoter_holding"))
+            val = parse_float(
+                pdata.get("latest_pledged_pct_of_promoter_holding"), strip_percent=True
+            )
             if val is not None:
                 promoter_pledge_pct = val
 

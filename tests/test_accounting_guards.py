@@ -64,9 +64,7 @@ def test_standalone_fallback_when_consol_revenue_missing_or_zero() -> None:
         ticker="SOLOTEST",
         has_subsidiaries=True,
         consolidated_periods=[
-            AnnualFinancialPeriod(
-                period_label="FY24", period_end=date(2024, 3, 31), revenue=0.0
-            )
+            AnnualFinancialPeriod(period_label="FY24", period_end=date(2024, 3, 31), revenue=0.0)
         ],
         standalone_periods=[
             AnnualFinancialPeriod(
@@ -120,9 +118,7 @@ def test_diluted_mcap_and_governance_dilution_flag() -> None:
         pending_convertible_shares=800_000.0,
         equity_raises_3y=1,
         standalone_periods=[
-            AnnualFinancialPeriod(
-                period_label="FY24", period_end=date(2024, 3, 31), revenue=300.0
-            )
+            AnnualFinancialPeriod(period_label="FY24", period_end=date(2024, 3, 31), revenue=300.0)
         ],
     )
     guard = evaluate_accounting_guards(company, cfg)
@@ -142,9 +138,7 @@ def test_equity_raises_count_triggers_governance_dilution_flag() -> None:
         pending_convertible_shares=100_000.0,
         equity_raises_3y=2,
         standalone_periods=[
-            AnnualFinancialPeriod(
-                period_label="FY24", period_end=date(2024, 3, 31), revenue=200.0
-            )
+            AnnualFinancialPeriod(period_label="FY24", period_end=date(2024, 3, 31), revenue=200.0)
         ],
     )
     guard = evaluate_accounting_guards(company, cfg)

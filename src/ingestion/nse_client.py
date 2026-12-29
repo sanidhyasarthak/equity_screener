@@ -3,7 +3,6 @@ from __future__ import annotations
 import csv
 import io
 import json
-import re
 import statistics
 import time
 import zipfile
@@ -15,19 +14,19 @@ from typing import Any
 import httpx
 import openpyxl
 
+from src.utils import parse_float, parse_surveillance_stage
+
 EQUITY_MASTER_URL = "https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv"
 NIFTY_TOTAL_MARKET_URL = (
     "https://nsearchives.nseindia.com/content/indices/ind_niftytotalmarket_list.csv"
 )
 NIFTY500_URL = "https://www.niftyindices.com/IndexConstituent/ind_nifty500list.csv"
-NIFTY500_API_URL = "https://www.nseindia.com/api/equity-stockIndices?index=NIFTY%20500"
 ASM_API_URL = "https://www.nseindia.com/api/reportASM"
 GSM_API_URL = "https://www.nseindia.com/api/reportGSM"
 BHAVCOPY_UDIFF_URL = (
     "https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_{ymd}_F_0000.csv.zip"
 )
 PR_ARCHIVE_URL = "https://nsearchives.nseindia.com/archives/equities/bhavcopy/pr/PR{dmy}.zip"
-NSE_HOME_URL = "https://www.nseindia.com"
 
 DEFAULT_HEADERS = {
     "User-Agent": (
@@ -53,59 +52,9 @@ def _normalize_row(row: dict[str, Any]) -> dict[str, str]:
     }
 
 
-_ROMAN_TOKEN_RE = re.compile(r"\b([IVXLCDM]+)\b")
-_ROMAN_VALUES: dict[str, int] = {
-    "I": 1,
-    "V": 5,
-    "X": 10,
-    "L": 50,
-    "C": 100,
-    "D": 500,
-    "M": 1000,
-}
-_VALID_ROMAN_RE = re.compile(
-    r"^M{0,3}(CM|CD|D?C{0,3})(XC|XL|L?X{0,3})(IX|IV|V?I{0,3})$"
-)
-_DIGIT_STAGE_RE = re.compile(r"\b(\d+)\b")
-
-
 def _stage_rank(raw: Any) -> int:
-    if raw is None:
-        return -1
-    text = str(raw).strip().upper()
-    if not text or text in {"-", "--", "NA", "N/A", "NONE", "NULL", "NO", "FALSE"}:
-        return -1
-    for token in _ROMAN_TOKEN_RE.findall(text):
-        if token and _VALID_ROMAN_RE.match(token):
-            total = 0
-            prev = 0
-            for ch in reversed(token):
-                val = _ROMAN_VALUES[ch]
-                if val < prev:
-                    total -= val
-                else:
-                    total += val
-                    prev = val
-            if total > 0:
-                return total
-    match = _DIGIT_STAGE_RE.search(text)
-    if match:
-        return int(match.group(1))
-    return 1
-
-
-def parse_float(value: Any) -> float | None:
-    if value is None:
-        return None
-    if isinstance(value, (int, float)):
-        return float(value)
-    text = str(value).strip().replace(",", "").replace("₹", "")
-    if not text or text in {"-", "--", "NA", "N/A", "null", "None"}:
-        return None
-    try:
-        return float(text)
-    except ValueError:
-        return None
+    stage = parse_surveillance_stage(raw)
+    return stage if stage is not None else -1
 
 
 def parse_equity_master_csv(text: str) -> dict[str, dict[str, str]]:
@@ -225,7 +174,7 @@ def _find_amfi_header_row(rows: list[tuple[Any, ...]]) -> tuple[int, dict[str, i
                     col_map["isin"] = col_idx
                 elif "nse symbol" in label or label in {"symbol", "ticker"}:
                     col_map["ticker"] = col_idx
-                elif "average market cap" in label or "avg" in label and "cap" in label:
+                elif "average market cap" in label or ("avg" in label and "cap" in label):
                     col_map["mcap_cr"] = col_idx
                 elif "mcap_cr" in label or "market cap" in label:
                     col_map.setdefault("mcap_cr", col_idx)
@@ -306,7 +255,6 @@ def parse_surveillance_csv(path: Path) -> dict[str, str]:
 
 
 class NSEClient:
-
     def __init__(
         self,
         timeout: float = 20.0,
@@ -322,7 +270,6 @@ class NSEClient:
         )
         self._max_retries = max_retries
         self._backoff_seconds = backoff_seconds
-        self._cookies_warmed = False
 
     def close(self) -> None:
         if self._owns_client:
@@ -358,13 +305,6 @@ class NSEClient:
                 last_error = exc
                 time.sleep(self._backoff_seconds * (2**attempt))
         raise NSEClientError(f"Failed to fetch {url}: {last_error}")
-
-    def _warm_nse_cookies(self) -> None:
-        if self._cookies_warmed:
-            return
-        resp = self._request(NSE_HOME_URL)
-        if resp is not None:
-            self._cookies_warmed = True
 
     def _get_nse_api_json(self, url: str) -> Any:
         api_headers = {
@@ -557,22 +497,14 @@ class NSEClient:
         return _extract_asm_map(asm_payload), _extract_gsm_map(gsm_payload)
 
 
-def parse_nifty500_constituents_safe(text: str) -> dict[str, dict[str, str]]:
-    return parse_nifty500_csv(text)
-
-
 def _iter_surveillance_rows(payload: Any) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     if isinstance(payload, list):
-        for item in payload:
-            if isinstance(item, dict):
-                rows.append(item)
+        rows.extend(item for item in payload if isinstance(item, dict))
     elif isinstance(payload, dict):
         for value in payload.values():
             if isinstance(value, list):
-                for item in value:
-                    if isinstance(item, dict):
-                        rows.append(item)
+                rows.extend(item for item in value if isinstance(item, dict))
             elif isinstance(value, dict):
                 rows.extend(_iter_surveillance_rows(value))
     return rows

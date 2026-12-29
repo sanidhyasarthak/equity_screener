@@ -271,7 +271,7 @@ def parse_args() -> argparse.Namespace:
         "--source",
         choices=["hybrid", "nse", "tapetide", "local"],
         default="hybrid",
-        help="Data source for Stage 1 universe build (default: hybrid).",
+        help="Data source for pipeline execution (default: hybrid).",
     )
     parser.add_argument(
         "--as-of",
