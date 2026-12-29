@@ -190,8 +190,14 @@ def test_macro_financial_services_bfsi_split(settings) -> None:
         ("LICHSGFIN", "LIC Housing Finance Limited"),
     ]:
         assert (
-            classify_bfsi("Financial Services", "Financial Services", "", cfg, ticker=ticker,
-                          company_name=name)
+            classify_bfsi(
+                "Financial Services",
+                "Financial Services",
+                "",
+                cfg,
+                ticker=ticker,
+                company_name=name,
+            )
             is True
         )
 
@@ -305,10 +311,7 @@ def test_duckdb_schema_and_idempotent_persistence(tmp_path: Path, settings) -> N
     conn = get_connection(db_path)
     try:
         init_schema(conn)
-        tables = {
-            row[0]
-            for row in conn.execute("SHOW TABLES").fetchall()
-        }
+        tables = {row[0] for row in conn.execute("SHOW TABLES").fetchall()}
         assert {
             "universe_snapshots",
             "universe_exclusions",
@@ -316,9 +319,7 @@ def test_duckdb_schema_and_idempotent_persistence(tmp_path: Path, settings) -> N
             "quant_metrics",
         } == tables
 
-        snapshot_cols = [
-            row[0] for row in conn.execute("DESCRIBE universe_snapshots").fetchall()
-        ]
+        snapshot_cols = [row[0] for row in conn.execute("DESCRIBE universe_snapshots").fetchall()]
         assert snapshot_cols == [
             "quarter_id",
             "ticker",
@@ -396,8 +397,12 @@ def test_validation_ipo_watchlist_diff_and_csv_export(tmp_path: Path, settings) 
 
     q2_records = [
         _make_record(ticker="KEEP", mcap_rank=155),
-        _make_record(ticker="ENTER", mcap_rank=165, sector="Financial Services",
-                     industry="Private Sector Bank"),
+        _make_record(
+            ticker="ENTER",
+            mcap_rank=165,
+            sector="Financial Services",
+            industry="Private Sector Bank",
+        ),
         _make_record(ticker="NEWIPO", mcap_rank=180, listing_date=date(2025, 6, 1)),
     ]
     q2_surv, q2_exc, q2_band = apply_universe_gates(q2_records, settings.universe, "FY27_Q3", as_of)

@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field
 
 from src.config import QuantConfig
 from src.ingestion.fundamentals import AnnualFinancialPeriod, CompanyFundamentals
+from src.utils import sort_periods
 
 
 class AccountingGuardResult(BaseModel):
@@ -26,15 +27,6 @@ class AccountingGuardResult(BaseModel):
     flags: list[str] = Field(default_factory=list)
 
 
-def _sort_periods(periods: list[AnnualFinancialPeriod]) -> list[AnnualFinancialPeriod]:
-    def _key(p: AnnualFinancialPeriod) -> tuple[int, str, str]:
-        if p.period_end is not None:
-            return (0, p.period_end.isoformat(), p.period_label)
-        return (1, p.period_label, p.period_label)
-
-    return sorted(periods, key=_key)
-
-
 def _compute_divergence_pct(consol_val: float | None, standalone_val: float | None) -> float | None:
     if consol_val is None or standalone_val is None:
         return None
@@ -48,8 +40,8 @@ def evaluate_accounting_guards(
     company: CompanyFundamentals,
     cfg: QuantConfig,
 ) -> AccountingGuardResult:
-    consol_sorted = _sort_periods(company.consolidated_periods)
-    stand_sorted = _sort_periods(company.standalone_periods)
+    consol_sorted = sort_periods(company.consolidated_periods)
+    stand_sorted = sort_periods(company.standalone_periods)
 
     latest_consol = consol_sorted[-1] if consol_sorted else None
     latest_stand = stand_sorted[-1] if stand_sorted else None

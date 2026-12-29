@@ -10,10 +10,10 @@ from src.config import QuantConfig
 from src.ingestion.fundamentals import (
     AnnualFinancialPeriod,
     CompanyFundamentals,
-    LenderPeriodMetrics,
 )
 from src.quant.accounting_guards import AccountingGuardResult
 from src.quant.disqualifiers import DisqualifierResult
+from src.utils import sort_periods
 
 
 class QuantMetricRow(BaseModel):
@@ -72,15 +72,6 @@ def _compute_roe(period: AnnualFinancialPeriod) -> float | None:
     return (period.pat / period.equity) * 100.0
 
 
-def _sort_lender(periods: list[LenderPeriodMetrics]) -> list[LenderPeriodMetrics]:
-    def _key(p: LenderPeriodMetrics) -> tuple[int, str, str]:
-        if p.period_end is not None:
-            return (0, p.period_end.isoformat(), p.period_label)
-        return (1, p.period_label, p.period_label)
-
-    return sorted(periods, key=_key)
-
-
 def _extract_non_bfsi_raw_pillars(
     company: CompanyFundamentals,
     guard: AccountingGuardResult,
@@ -100,7 +91,6 @@ def _extract_non_bfsi_raw_pillars(
     rev_cagr: float | None = None
     eps_cagr: float | None = None
     if guard.is_demerger_queue:
-        # Bypass multi-year CAGR for demerger/restructuring side-queue
         rev_cagr = op_margin
         eps_cagr = roe
     elif len(periods) >= 2:
@@ -151,13 +141,15 @@ def _extract_bfsi_raw_pillars(
     company: CompanyFundamentals,
     guard: AccountingGuardResult,
 ) -> dict[str, float | None]:
-    lperiods = _sort_lender(company.lender_periods)
+    lperiods = sort_periods(company.lender_periods)
     latest_l = lperiods[-1] if lperiods else None
     fin_latest = guard.selected_periods[-1] if guard.selected_periods else None
     mcap = guard.fully_diluted_mcap
 
-    roe = latest_l.roe_pct if latest_l and latest_l.roe_pct is not None else (
-        _compute_roe(fin_latest) if fin_latest else None
+    roe = (
+        latest_l.roe_pct
+        if latest_l and latest_l.roe_pct is not None
+        else (_compute_roe(fin_latest) if fin_latest else None)
     )
     roa = latest_l.roa_pct if latest_l else None
     nim = latest_l.nim_pct if latest_l else None
@@ -207,10 +199,8 @@ def _extract_bfsi_raw_pillars(
 
 def _percentile_ranks(values: dict[str, float | None]) -> dict[str, float]:
     valid = [(k, v) for k, v in values.items() if v is not None]
-    if not valid:
-        return {k: 50.0 for k in values}
-    if len(valid) == 1:
-        return {k: 50.0 for k in values}
+    if len(valid) <= 1:
+        return dict.fromkeys(values, 50.0)
 
     sorted_vals = sorted(v for _, v in valid)
     n = len(sorted_vals)
@@ -290,7 +280,7 @@ def _score_track(
         by_sector[sec].append(t)
 
     sect_pcts: dict[str, dict[str, float]] = {mk: {} for mk in metric_keys}
-    for _sec, tickers in by_sector.items():
+    for tickers in by_sector.values():
         if len(tickers) < 3:
             for mk in metric_keys:
                 for t in tickers:
@@ -359,8 +349,7 @@ def _score_track(
         univ_total = _weighted_total(uq, ug, uv, ur)
         sect_total = _weighted_total(sq, sg, sv, sr)
         blended = (
-            cw.universe_percentile_weight * univ_total
-            + cw.sector_percentile_weight * sect_total
+            cw.universe_percentile_weight * univ_total + cw.sector_percentile_weight * sect_total
         )
         scored_rows.append(
             QuantMetricRow(
@@ -407,9 +396,7 @@ def rank_companies(
     )
     rank_map = {r.ticker: idx for idx, r in enumerate(non_disq, start=1)}
 
-    ranked: list[QuantMetricRow] = []
-    for row in all_rows:
-        ranked.append(row.model_copy(update={"quant_rank": rank_map.get(row.ticker)}))
+    ranked = [row.model_copy(update={"quant_rank": rank_map.get(row.ticker)}) for row in all_rows]
 
     ranked.sort(
         key=lambda r: (

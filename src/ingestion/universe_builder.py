@@ -4,7 +4,7 @@ import csv
 import re
 import statistics
 from collections import Counter, defaultdict
-from datetime import date, datetime
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +18,6 @@ from src.ingestion.nse_client import (
     parse_bhavcopy_csv,
     parse_bhavcopy_zip,
     parse_equity_master_csv,
-    parse_float,
     parse_nifty500_csv,
     parse_surveillance_csv,
 )
@@ -28,36 +27,9 @@ from src.ingestion.tapetide_client import (
     compute_tapetide_liquidity,
     create_tapetide_client,
 )
+from src.utils import parse_date, parse_float, parse_surveillance_stage
 
-_ROMAN_TOKEN_RE = re.compile(r"\b([IVXLCDM]+)\b")
-_ROMAN_VALUES: dict[str, int] = {
-    "I": 1,
-    "V": 5,
-    "X": 10,
-    "L": 50,
-    "C": 100,
-    "D": 500,
-    "M": 1000,
-}
-_VALID_ROMAN_RE = re.compile(
-    r"^M{0,3}(CM|CD|D?C{0,3})(XC|XL|L?X{0,3})(IX|IV|V?I{0,3})$"
-)
-_DIGIT_STAGE_RE = re.compile(r"\b(\d+)\b")
-
-
-def _roman_to_int(token: str) -> int | None:
-    if not token or not _VALID_ROMAN_RE.match(token):
-        return None
-    total = 0
-    prev = 0
-    for ch in reversed(token):
-        val = _ROMAN_VALUES[ch]
-        if val < prev:
-            total -= val
-        else:
-            total += val
-            prev = val
-    return total if total > 0 else None
+parse_nse_date = parse_date
 
 
 class RawEquityRecord(BaseModel):
@@ -144,48 +116,6 @@ class UniverseBuildResult(BaseModel):
         }
 
 
-def parse_surveillance_stage(raw: Any) -> int | None:
-    if raw is None:
-        return None
-    if isinstance(raw, bool):
-        return 1 if raw else None
-    if isinstance(raw, int):
-        return raw if raw >= 0 else None
-
-    text = str(raw).strip().upper()
-    if not text or text in {"-", "--", "NA", "N/A", "NONE", "NULL", "NO", "FALSE"}:
-        return None
-
-    for token in _ROMAN_TOKEN_RE.findall(text):
-        val = _roman_to_int(token)
-        if val is not None:
-            return val
-
-    match = _DIGIT_STAGE_RE.search(text)
-    if match:
-        return int(match.group(1))
-
-    return 1
-
-
-def parse_nse_date(raw: Any) -> date | None:
-    if raw is None:
-        return None
-    if isinstance(raw, datetime):
-        return raw.date()
-    if isinstance(raw, date):
-        return raw
-    text = str(raw).strip()
-    if not text or text in {"-", "NA", "N/A", "null"}:
-        return None
-    for fmt in ("%d-%b-%Y", "%d-%B-%Y", "%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%Y/%m/%d"):
-        try:
-            return datetime.strptime(text, fmt).date()
-        except ValueError:
-            continue
-    return None
-
-
 def compute_mcap_ranks(records: list[RawEquityRecord]) -> list[RawEquityRecord]:
     if not records:
         return []
@@ -257,9 +187,7 @@ def assign_value_chain_theme(
     if ticker_u and ticker_u in {t.strip().upper() for t in cfg.bfsi_exclude_tickers}:
         return "CAPITAL_MARKETS"
 
-    sector_haystack = " ".join(
-        part for part in (sector, industry, basic_industry) if part
-    ).lower()
+    sector_haystack = " ".join(part for part in (sector, industry, basic_industry) if part).lower()
     for theme, keywords in cfg.value_chain_themes.items():
         if any(_keyword_in_text(kw, sector_haystack) for kw in keywords):
             return theme
@@ -449,8 +377,7 @@ def _load_local_bhavcopy_liquidity(
         for ticker, val_cr in day_map.items():
             daily_vals[ticker].append(val_cr)
     return {
-        ticker: (float(statistics.median(vals)), len(vals))
-        for ticker, vals in daily_vals.items()
+        ticker: (float(statistics.median(vals)), len(vals)) for ticker, vals in daily_vals.items()
     }
 
 
@@ -485,14 +412,10 @@ def load_raw_records_from_local(
     if (local_dir / "bhavcopy").is_dir():
         liq_map = _load_local_bhavcopy_liquidity(local_dir / "bhavcopy", cfg.required_series)
     asm_map = (
-        parse_surveillance_csv(local_dir / "asm.csv")
-        if (local_dir / "asm.csv").exists()
-        else {}
+        parse_surveillance_csv(local_dir / "asm.csv") if (local_dir / "asm.csv").exists() else {}
     )
     gsm_map = (
-        parse_surveillance_csv(local_dir / "gsm.csv")
-        if (local_dir / "gsm.csv").exists()
-        else {}
+        parse_surveillance_csv(local_dir / "gsm.csv") if (local_dir / "gsm.csv").exists() else {}
     )
 
     records = _merge_raw_records(mcap_rows, eq_master, nifty_meta, liq_map, asm_map, gsm_map)
@@ -578,9 +501,7 @@ def validate_universe_snapshot(
     if result.survivors:
         unknown_count = sum(1 for r in result.survivors if r.sector.upper() == "UNKNOWN")
         if unknown_count / len(result.survivors) > 0.10:
-            warnings.append(
-                f"HIGH_UNKNOWN_SECTOR_SHARE: {unknown_count}/{len(result.survivors)}"
-            )
+            warnings.append(f"HIGH_UNKNOWN_SECTOR_SHARE: {unknown_count}/{len(result.survivors)}")
         bfsi_count = sum(1 for r in result.survivors if r.is_bfsi)
         if len(result.survivors) > 50 and bfsi_count == 0:
             warnings.append("ZERO_BFSI_SURVIVORS: verify industry classification feed")
@@ -659,9 +580,7 @@ def export_universe_csvs(
         "exclusions": _write_rows(
             target_dir / "universe_exclusions.csv", exclusion_fields, exclusion_dicts
         ),
-        "ipo_watchlist": _write_rows(
-            target_dir / "ipo_watchlist.csv", exclusion_fields, ipo_dicts
-        ),
+        "ipo_watchlist": _write_rows(target_dir / "ipo_watchlist.csv", exclusion_fields, ipo_dicts),
     }
 
 
@@ -737,16 +656,14 @@ def _build_records_from_tapetide(
         except Exception as exc:
             notes.append(f"TAPETIDE_LIQUIDITY_MISS:{ticker}:{exc}")
 
-        sector = (
-            (meta.macro_sector or meta.sector) if meta else ""
-        )
+        sector = (meta.macro_sector or meta.sector) if meta else ""
         industry = meta.industry if meta else ""
         listing_dt = (meta.listing_date if meta and meta.listing_date else None) or parse_nse_date(
             master.get("listing_date")
         )
         isin = (meta.isin if meta and meta.isin else "") or master.get("isin", "")
-        company_name = (meta.name if meta and meta.name else "") or row.name or master.get(
-            "company_name", ""
+        company_name = (
+            (meta.name if meta and meta.name else "") or row.name or master.get("company_name", "")
         )
         records.append(
             RawEquityRecord(

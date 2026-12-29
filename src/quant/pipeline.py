@@ -50,9 +50,7 @@ class QuantBuildResult(BaseModel):
             "subsidiary_divergence_count": sum(
                 1 for m in self.metrics if m.subsidiary_divergence_flag
             ),
-            "governance_dilution_count": sum(
-                1 for m in self.metrics if m.governance_dilution_flag
-            ),
+            "governance_dilution_count": sum(1 for m in self.metrics if m.governance_dilution_flag),
             "cwip_roce_exempt_count": sum(1 for m in self.metrics if m.cwip_roce_exempt),
             "disqualify_reason_counts": dict(disq_reasons),
             "shortlist_sector_counts": dict(sector_dist),
@@ -73,9 +71,7 @@ def score_fundamentals(
     entries = []
     for comp in companies:
         guard = evaluate_accounting_guards(comp, cfg)
-        disq = evaluate_disqualifiers(
-            comp, guard, cfg, bfsi_peer_median_pcr=bfsi_median_pcr
-        )
+        disq = evaluate_disqualifiers(comp, guard, cfg, bfsi_peer_median_pcr=bfsi_median_pcr)
         entries.append((comp, guard, disq))
 
     ranked = rank_companies(quarter_id, entries, cfg)

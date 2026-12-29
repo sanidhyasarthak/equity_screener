@@ -197,6 +197,11 @@ def save_universe_result(conn: duckdb.DuckDBPyConnection, result: UniverseBuildR
         raise
 
 
+def _fetch_dicts(cursor: duckdb.DuckDBPyConnection) -> list[dict[str, Any]]:
+    columns = [desc[0] for desc in cursor.description]
+    return [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]
+
+
 def load_universe_snapshot(
     conn: duckdb.DuckDBPyConnection, quarter_id: str
 ) -> list[dict[str, Any]]:
@@ -210,8 +215,7 @@ def load_universe_snapshot(
         """,
         [quarter_id],
     )
-    columns = [desc[0] for desc in cursor.description]
-    return [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]
+    return _fetch_dicts(cursor)
 
 
 def load_universe_exclusions(
@@ -228,13 +232,10 @@ def load_universe_exclusions(
         """,
         [quarter_id],
     )
-    columns = [desc[0] for desc in cursor.description]
-    return [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]
+    return _fetch_dicts(cursor)
 
 
-def load_ipo_watchlist(
-    conn: duckdb.DuckDBPyConnection, quarter_id: str
-) -> list[dict[str, Any]]:
+def load_ipo_watchlist(conn: duckdb.DuckDBPyConnection, quarter_id: str) -> list[dict[str, Any]]:
     cursor = conn.execute(
         """
         SELECT quarter_id, ticker, isin, mcap_rank, sector, series,
@@ -246,8 +247,7 @@ def load_ipo_watchlist(
         """,
         [quarter_id],
     )
-    columns = [desc[0] for desc in cursor.description]
-    return [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]
+    return _fetch_dicts(cursor)
 
 
 def diff_universe_snapshots(
@@ -426,5 +426,4 @@ def load_quant_metrics(
         """,
         params,
     )
-    columns = [desc[0] for desc in cursor.description]
-    return [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]
+    return _fetch_dicts(cursor)

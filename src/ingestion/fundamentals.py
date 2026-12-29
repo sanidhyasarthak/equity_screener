@@ -15,6 +15,7 @@ from src.ingestion.tapetide_client import (
     TapetideClient,
     TapetideSubscriptionRequiredError,
 )
+from src.utils import parse_date, parse_float, strip_xml_ns
 
 
 class AnnualFinancialPeriod(BaseModel):
@@ -87,33 +88,13 @@ class CompanyFundamentals(BaseModel):
 _MONTH_LABEL_RE = re.compile(r"^([A-Za-z]{3,9})\s+(\d{4})$")
 
 
-def _strip_ns(tag: str) -> str:
-    return tag.split("}", 1)[-1] if "}" in tag else tag
-
-
-def _to_float(value: Any) -> float | None:
-    if value is None:
-        return None
-    if isinstance(value, (int, float)):
-        return float(value)
-    text = str(value).strip().replace(",", "").replace("₹", "").replace("%", "")
-    if not text or text in {"-", "--", "NA", "N/A", "null", "None"}:
-        return None
-    try:
-        return float(text)
-    except ValueError:
-        return None
-
-
 def _parse_period_end(label: str) -> date | None:
     text = (label or "").strip()
     if not text or text.upper() == "TTM":
         return None
-    for fmt in ("%Y-%m-%d", "%d-%b-%Y", "%d/%m/%Y"):
-        try:
-            return datetime.strptime(text[:10] if fmt == "%Y-%m-%d" else text, fmt).date()
-        except ValueError:
-            continue
+    parsed = parse_date(text)
+    if parsed is not None:
+        return parsed
     match = _MONTH_LABEL_RE.match(text)
     if match:
         month_str, year_str = match.group(1)[:3], match.group(2)
@@ -210,7 +191,7 @@ def parse_tapetide_financials(payload: dict[str, Any]) -> list[AnnualFinancialPe
                 label = str(period_label).strip()
                 if not label or label.upper() == "TTM":
                     continue
-                val = _to_float(raw_val)
+                val = parse_float(raw_val, strip_percent=True)
                 if val is None:
                     continue
                 bucket = by_period.setdefault(
@@ -234,6 +215,26 @@ def parse_tapetide_financials(payload: dict[str, Any]) -> list[AnnualFinancialPe
     return periods
 
 
+_LENDER_FIELD_MAP: dict[str, str] = {
+    "gross_npa_pct": "gnpa_pct",
+    "gnpa_pct": "gnpa_pct",
+    "net_npa_pct": "nnpa_pct",
+    "nnpa_pct": "nnpa_pct",
+    "pcr_pct": "pcr_pct",
+    "credit_cost": "credit_cost_pct",
+    "credit_cost_pct": "credit_cost_pct",
+    "roa_pct": "roa_pct",
+    "roe_pct": "roe_pct",
+    "nim_pct": "nim_pct",
+    "tier1_pct": "tier1_pct",
+    "advances": "advances",
+    "loans": "advances",
+    "net_worth": "net_worth",
+    "pat": "pat",
+    "diluted_eps": "diluted_eps",
+}
+
+
 def parse_tapetide_lender_metrics(payload: dict[str, Any]) -> list[LenderPeriodMetrics]:
     rows = payload.get("data")
     if not isinstance(rows, list):
@@ -252,34 +253,16 @@ def parse_tapetide_lender_metrics(payload: dict[str, Any]) -> list[LenderPeriodM
         bucket = by_period.setdefault(
             period_raw, {"period_label": period_raw, "period_end": period_end}
         )
-        field_map = {
-            "gross_npa_pct": "gnpa_pct",
-            "gnpa_pct": "gnpa_pct",
-            "net_npa_pct": "nnpa_pct",
-            "nnpa_pct": "nnpa_pct",
-            "pcr_pct": "pcr_pct",
-            "credit_cost": "credit_cost_pct",
-            "credit_cost_pct": "credit_cost_pct",
-            "roa_pct": "roa_pct",
-            "roe_pct": "roe_pct",
-            "nim_pct": "nim_pct",
-            "tier1_pct": "tier1_pct",
-            "advances": "advances",
-            "loans": "advances",
-            "net_worth": "net_worth",
-            "pat": "pat",
-            "diluted_eps": "diluted_eps",
-        }
         metric_name = str(item.get("metric") or "").strip().lower()
         if metric_name and "value" in item:
-            target = field_map.get(metric_name)
-            val = _to_float(item.get("value"))
+            target = _LENDER_FIELD_MAP.get(metric_name)
+            val = parse_float(item.get("value"), strip_percent=True)
             if target and val is not None:
                 bucket[target] = val
         else:
-            for src_key, target in field_map.items():
+            for src_key, target in _LENDER_FIELD_MAP.items():
                 if src_key in item and bucket.get(target) is None:
-                    val = _to_float(item.get(src_key))
+                    val = parse_float(item.get(src_key), strip_percent=True)
                     if val is not None:
                         bucket[target] = val
 
@@ -325,7 +308,7 @@ def parse_financial_xbrl_xml(xml_text: str, ticker: str = "") -> AnnualFinancial
     values: dict[str, float] = {}
 
     for elem in root.iter():
-        tag = _strip_ns(elem.tag).lower()
+        tag = strip_xml_ns(elem.tag).lower()
         text = (elem.text or "").strip()
         if not text:
             continue
@@ -337,7 +320,7 @@ def parse_financial_xbrl_xml(xml_text: str, ticker: str = "") -> AnnualFinancial
         target = _XBRL_TAG_MAP.get(tag)
         if target is None:
             continue
-        val = _to_float(text)
+        val = parse_float(text, strip_percent=True)
         if val is None:
             continue
         if target == "capex":
@@ -360,15 +343,14 @@ def load_fundamentals_from_local(local_dir: Path) -> dict[str, CompanyFundamenta
     unified = local_dir / "fundamentals.json"
     if unified.exists():
         raw = json.loads(unified.read_text(encoding="utf-8"))
-        items = raw.values() if isinstance(raw, dict) else raw
         if isinstance(raw, dict) and all(isinstance(v, dict) for v in raw.values()):
             for key, item in raw.items():
                 payload = dict(item)
                 payload.setdefault("ticker", key)
                 comp = CompanyFundamentals.model_validate(payload)
                 out[comp.ticker.upper()] = comp
-        elif isinstance(items, list):
-            for item in items:
+        elif isinstance(raw, list):
+            for item in raw:
                 if isinstance(item, dict):
                     comp = CompanyFundamentals.model_validate(item)
                     out[comp.ticker.upper()] = comp
@@ -391,10 +373,10 @@ def load_fundamentals_from_local(local_dir: Path) -> dict[str, CompanyFundamenta
             if ticker in out:
                 existing = out[ticker]
                 if "STANDALONE" in stem:
-                    updated = list(existing.standalone_periods) + [period]
+                    updated = [*existing.standalone_periods, period]
                     out[ticker] = existing.model_copy(update={"standalone_periods": updated})
                 else:
-                    updated = list(existing.consolidated_periods) + [period]
+                    updated = [*existing.consolidated_periods, period]
                     out[ticker] = existing.model_copy(
                         update={"consolidated_periods": updated, "has_subsidiaries": True}
                     )
@@ -491,9 +473,7 @@ def load_fundamentals_for_universe(
                 lender_periods: list[LenderPeriodMetrics] = []
                 if row.get("is_bfsi"):
                     try:
-                        lm_payload = tapetide_client.get_lender_metrics(
-                            ticker, as_of=as_of_date
-                        )
+                        lm_payload = tapetide_client.get_lender_metrics(ticker, as_of=as_of_date)
                         lender_periods = parse_tapetide_lender_metrics(lm_payload)
                     except TapetideSubscriptionRequiredError:
                         raise

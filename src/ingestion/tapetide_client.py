@@ -5,7 +5,7 @@ import os
 import re
 import statistics
 import time
-from datetime import date, datetime
+from datetime import date
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -13,6 +13,7 @@ import httpx
 from pydantic import BaseModel
 
 from src.config import TapetideConfig
+from src.utils import parse_date, parse_float, parse_int
 
 MCP_PROTOCOL_VERSION = "2025-06-18"
 _NUMERIC_SYMBOL_RE = re.compile(r"^\d+$")
@@ -61,53 +62,14 @@ class TapetidePriceBar(BaseModel):
     delivered_qty: int | None = None
 
 
-def _to_float(value: Any) -> float | None:
-    if value is None:
-        return None
-    if isinstance(value, (int, float)):
-        return float(value)
-    text = str(value).strip().replace(",", "").replace("₹", "")
-    if not text or text in {"-", "--", "NA", "N/A", "null", "None"}:
-        return None
-    try:
-        return float(text)
-    except ValueError:
-        return None
-
-
-def _to_int(value: Any, default: int = 0) -> int:
-    num = _to_float(value)
-    return int(round(num)) if num is not None else default
-
-
-def _to_date(value: Any) -> date | None:
-    if value is None:
-        return None
-    if isinstance(value, datetime):
-        return value.date()
-    if isinstance(value, date):
-        return value
-    text = str(value).strip()
-    if not text or text in {"-", "NA", "N/A", "null", "None"}:
-        return None
-    for fmt in ("%Y-%m-%d", "%d-%b-%Y", "%d-%B-%Y", "%d/%m/%Y", "%d-%m-%Y"):
-        try:
-            return datetime.strptime(text[:10] if fmt == "%Y-%m-%d" else text, fmt).date()
-        except ValueError:
-            continue
-    return None
-
-
 def parse_screen_stocks_response(
     payload: dict[str, Any],
     *,
     nse_only: bool = True,
 ) -> tuple[list[TapetideScreenerRow], int]:
     raw_rows = payload.get("results") or []
-    total = _to_int(
-        payload.get("total_results")
-        or (payload.get("meta") or {}).get("total")
-        or len(raw_rows)
+    total = parse_int(
+        payload.get("total_results") or (payload.get("meta") or {}).get("total") or len(raw_rows)
     )
     rows: list[TapetideScreenerRow] = []
     for item in raw_rows:
@@ -118,22 +80,23 @@ def parse_screen_stocks_response(
             continue
         if nse_only and _NUMERIC_SYMBOL_RE.match(symbol):
             continue
-        cols = item.get("columns") if isinstance(item.get("columns"), dict) else {}
-        mcap_cr = _to_float(cols.get("rs.cr._mar_cap"))
+        raw_cols = item.get("columns")
+        cols = raw_cols if isinstance(raw_cols, dict) else {}
+        mcap_cr = parse_float(cols.get("rs.cr._mar_cap"))
         if mcap_cr is None:
-            mcap_cr = _to_float(item.get("market_cap"))
-        cmp_val = _to_float(cols.get("rs._cmp"))
+            mcap_cr = parse_float(item.get("market_cap"))
+        cmp_val = parse_float(cols.get("rs._cmp"))
         if cmp_val is None:
-            cmp_val = _to_float(item.get("cmp"))
+            cmp_val = parse_float(item.get("cmp"))
         comp_id_raw = item.get("company_id")
         rows.append(
             TapetideScreenerRow(
-                company_id=_to_int(comp_id_raw) if comp_id_raw is not None else None,
+                company_id=parse_int(comp_id_raw) if comp_id_raw is not None else None,
                 name=str(item.get("name") or "").strip(),
                 symbol=symbol,
                 mcap_cr=mcap_cr,
                 cmp=cmp_val,
-                mcap_rank=_to_int(item.get("mcap_rank")) if item.get("mcap_rank") else None,
+                mcap_rank=parse_int(item.get("mcap_rank")) if item.get("mcap_rank") else None,
             )
         )
     return rows, total
@@ -165,7 +128,7 @@ def parse_search_stocks_response(
             macro_sector=str(item.get("macro_sector") or "").strip(),
             is_active=bool(item.get("is_active", True)),
             stock_type=str(item.get("stock_type") or "EQUITY").strip().upper(),
-            listing_date=_to_date(item.get("listing_date")),
+            listing_date=parse_date(item.get("listing_date")),
         )
     return None
 
@@ -174,8 +137,10 @@ def parse_company_profile_response(
     payload: dict[str, Any],
     ticker: str,
 ) -> TapetideStockMetadata:
-    data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
-    profile = data.get("profile") if isinstance(data.get("profile"), dict) else data
+    raw_data = payload.get("data")
+    data = raw_data if isinstance(raw_data, dict) else payload
+    raw_profile = data.get("profile")
+    profile = raw_profile if isinstance(raw_profile, dict) else data
     sym = str(profile.get("symbol") or data.get("symbol") or ticker).strip().upper()
     nse_sym = str(profile.get("nse_symbol") or data.get("nse_symbol") or sym).strip().upper()
     return TapetideStockMetadata(
@@ -188,10 +153,10 @@ def parse_company_profile_response(
         industry=str(profile.get("industry") or data.get("industry") or "").strip(),
         macro_sector=str(profile.get("macro_sector") or data.get("macro_sector") or "").strip(),
         is_active=bool(profile.get("is_active", data.get("is_active", True))),
-        stock_type=str(
-            profile.get("stock_type") or data.get("stock_type") or "EQUITY"
-        ).strip().upper(),
-        listing_date=_to_date(profile.get("listing_date") or data.get("listing_date")),
+        stock_type=str(profile.get("stock_type") or data.get("stock_type") or "EQUITY")
+        .strip()
+        .upper(),
+        listing_date=parse_date(profile.get("listing_date") or data.get("listing_date")),
     )
 
 
@@ -203,21 +168,21 @@ def parse_price_history_response(payload: dict[str, Any]) -> list[TapetidePriceB
     for item in rows:
         if not isinstance(item, dict):
             continue
-        trade_dt = _to_date(item.get("date"))
+        trade_dt = parse_date(item.get("date"))
         if trade_dt is None:
             continue
         bars.append(
             TapetidePriceBar(
                 trade_date=trade_dt,
-                open=_to_float(item.get("open")),
-                high=_to_float(item.get("high")),
-                low=_to_float(item.get("low")),
-                close=_to_float(item.get("close")),
-                raw_close=_to_float(item.get("raw_close")),
-                volume=_to_int(item.get("volume")),
-                delivery_pct=_to_float(item.get("delivery_pct")),
+                open=parse_float(item.get("open")),
+                high=parse_float(item.get("high")),
+                low=parse_float(item.get("low")),
+                close=parse_float(item.get("close")),
+                raw_close=parse_float(item.get("raw_close")),
+                volume=parse_int(item.get("volume")),
+                delivery_pct=parse_float(item.get("delivery_pct")),
                 delivered_qty=(
-                    _to_int(item.get("delivered_qty"))
+                    parse_int(item.get("delivered_qty"))
                     if item.get("delivered_qty") is not None
                     else None
                 ),
@@ -313,7 +278,6 @@ class TapetideClient(Protocol):
 
 
 class StubTapetideClient:
-
     mode = "stub"
 
     def __init__(self, fixture_dir: Path | str = "data/raw/tapetide") -> None:
@@ -427,7 +391,6 @@ class StubTapetideClient:
 
 
 class TapetideMCPClient:
-
     mode = "mcp"
 
     def __init__(
@@ -536,7 +499,7 @@ class TapetideMCPClient:
             {
                 "protocolVersion": MCP_PROTOCOL_VERSION,
                 "capabilities": {},
-                "clientInfo": {"name": "equity-screener-phase1", "version": "0.1.0"},
+                "clientInfo": {"name": "equity-screener", "version": "0.1.0"},
             },
         )
         self._post_rpc("notifications/initialized", notify=True)
@@ -641,7 +604,8 @@ class TapetideMCPClient:
             {"symbol": symbol, "date": as_of_date.isoformat()},
         )
         self._write_cache(self._fixture_dir / "identifiers" / f"{symbol}.json", payload)
-        data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+        raw_data = payload.get("data")
+        data = raw_data if isinstance(raw_data, dict) else payload
         return {str(k): str(v) for k, v in data.items() if v is not None}
 
     def get_financials(
@@ -661,9 +625,7 @@ class TapetideMCPClient:
             args["as_of"] = as_of.isoformat()
         payload = self.call_tool("get_financials", args)
         cache_name = (
-            f"{symbol}_{basis}.json"
-            if section is None
-            else f"{symbol}_{basis}_{section}.json"
+            f"{symbol}_{basis}.json" if section is None else f"{symbol}_{basis}_{section}.json"
         )
         self._write_cache(self._fixture_dir / "financials" / cache_name, payload)
         return payload
@@ -676,17 +638,13 @@ class TapetideMCPClient:
 
     def get_promoter_pledge(self, ticker: str, *, quarters: int = 12) -> dict[str, Any]:
         symbol = ticker.strip().upper()
-        payload = self.call_tool(
-            "get_promoter_pledge", {"symbol": symbol, "quarters": quarters}
-        )
+        payload = self.call_tool("get_promoter_pledge", {"symbol": symbol, "quarters": quarters})
         self._write_cache(self._fixture_dir / "pledge" / f"{symbol}.json", payload)
         return payload
 
     def get_corporate_actions(self, ticker: str, *, limit: int = 50) -> dict[str, Any]:
         symbol = ticker.strip().upper()
-        payload = self.call_tool(
-            "get_corporate_actions", {"symbol": symbol, "limit": limit}
-        )
+        payload = self.call_tool("get_corporate_actions", {"symbol": symbol, "limit": limit})
         self._write_cache(self._fixture_dir / "corp_actions" / f"{symbol}.json", payload)
         return payload
 
@@ -713,7 +671,6 @@ class TapetideMCPClient:
 
 
 class TapetideRESTClient:
-
     mode = "rest"
 
     def __init__(self, config: TapetideConfig) -> None:

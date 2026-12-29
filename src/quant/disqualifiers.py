@@ -8,9 +8,9 @@ from src.config import BfsiDisqualifierConfig, NonBfsiDisqualifierConfig, QuantC
 from src.ingestion.fundamentals import (
     AnnualFinancialPeriod,
     CompanyFundamentals,
-    LenderPeriodMetrics,
 )
 from src.quant.accounting_guards import AccountingGuardResult
+from src.utils import sort_periods
 
 
 class DisqualifierResult(BaseModel):
@@ -23,23 +23,10 @@ class DisqualifierResult(BaseModel):
         return ",".join(self.reasons)
 
 
-def _sort_lender_periods(periods: list[LenderPeriodMetrics]) -> list[LenderPeriodMetrics]:
-    def _key(p: LenderPeriodMetrics) -> tuple[int, str, str]:
-        if p.period_end is not None:
-            return (0, p.period_end.isoformat(), p.period_label)
-        return (1, p.period_label, p.period_label)
-
-    return sorted(periods, key=_key)
-
-
 def _compute_receivable_days(period: AnnualFinancialPeriod) -> float | None:
     if period.receivable_days is not None:
         return period.receivable_days
-    if (
-        period.receivables is not None
-        and period.revenue is not None
-        and period.revenue > 0.0
-    ):
+    if period.receivables is not None and period.revenue is not None and period.revenue > 0.0:
         return (period.receivables / period.revenue) * 365.0
     return None
 
@@ -58,7 +45,7 @@ def compute_bfsi_peer_median_pcr(companies: list[CompanyFundamentals]) -> float 
     for comp in companies:
         if not comp.is_bfsi or not comp.lender_periods:
             continue
-        latest = _sort_lender_periods(comp.lender_periods)[-1]
+        latest = sort_periods(comp.lender_periods)[-1]
         if latest.pcr_pct is not None:
             pcrs.append(latest.pcr_pct)
     if not pcrs:
@@ -91,9 +78,8 @@ def evaluate_non_bfsi_disqualifiers(
 
     cfo_periods = [p for p in periods if p.cfo is not None]
     n_consec = cfg.max_consecutive_negative_cfo_years
-    if len(cfo_periods) >= n_consec:
-        if all((p.cfo or 0.0) < 0.0 for p in cfo_periods[-n_consec:]):
-            reasons.append("CONSECUTIVE_NEGATIVE_CFO")
+    if len(cfo_periods) >= n_consec and all((p.cfo or 0.0) < 0.0 for p in cfo_periods[-n_consec:]):
+        reasons.append("CONSECUTIVE_NEGATIVE_CFO")
 
     if cfg.require_positive_3y_cfo_to_ebitda:
         paired = [p for p in periods if p.cfo is not None and p.ebitda is not None]
@@ -101,9 +87,11 @@ def evaluate_non_bfsi_disqualifiers(
             window = paired[-3:]
             sum_cfo = sum(p.cfo or 0.0 for p in window)
             sum_ebitda = sum(p.ebitda or 0.0 for p in window)
-            if sum_ebitda <= 0.0 or sum_cfo <= 0.0:
-                reasons.append("NEGATIVE_3Y_CFO_TO_EBITDA")
-            elif (sum_cfo / sum_ebitda) <= cfg.min_3y_cfo_to_ebitda:
+            if (
+                sum_ebitda <= 0.0
+                or sum_cfo <= 0.0
+                or (sum_cfo / sum_ebitda) <= cfg.min_3y_cfo_to_ebitda
+            ):
                 reasons.append("NEGATIVE_3Y_CFO_TO_EBITDA")
 
     if len(periods) >= 2:
@@ -128,7 +116,6 @@ def evaluate_non_bfsi_disqualifiers(
 
 def evaluate_bfsi_disqualifiers(
     company: CompanyFundamentals,
-    guard: AccountingGuardResult,
     cfg: BfsiDisqualifierConfig,
     *,
     peer_median_pcr: float | None = None,
@@ -145,7 +132,7 @@ def evaluate_bfsi_disqualifiers(
     ):
         reasons.append("PROMOTER_PLEDGE_EXCEEDED")
 
-    lender_periods = _sort_lender_periods(company.lender_periods)
+    lender_periods = sort_periods(company.lender_periods)
     if lender_periods:
         latest = lender_periods[-1]
 
@@ -200,7 +187,6 @@ def evaluate_disqualifiers(
     if company.is_bfsi:
         return evaluate_bfsi_disqualifiers(
             company,
-            guard,
             cfg.bfsi_disqualifiers,
             peer_median_pcr=bfsi_peer_median_pcr,
         )

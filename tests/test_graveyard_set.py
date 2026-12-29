@@ -36,9 +36,7 @@ def test_graveyard_forensic_filters() -> None:
     )
     by_ticker = {r.ticker: r for r in all_rows}
 
-    missed = [
-        t for t in sorted(expected_tickers) if not by_ticker[t].disqualified
-    ]
+    missed = [t for t in sorted(expected_tickers) if not by_ticker[t].disqualified]
     assert missed == [], f"Graveyard blowups slipped past forensic filters: {missed}"
 
     false_positives = [
