@@ -9,7 +9,7 @@ NSE mid/smallcap equity screener covering universe construction (Phase 1), quant
 | Phase 1 | Universe Builder | Complete | Market-cap band `#150–#500`, liquidity/surveillance/IPO gates, BFSI split, DuckDB persistence, CSV export, and snapshot diffs |
 | Phase 2 | Quantitative Engine | Code Complete (Live Validation Pending) | Full quant engine, REST/exchange/Screener adapters, hardened XBRL & auditor-flag parsers, demerger TTM side-queue, sub-sector PCR, freeze hash, persisted multi-year fundamentals, and raw-filing graveyard gate |
 | Phase 3 | Document Extraction & Anonymization | Code Complete (Live Validation Pending) | Document fetcher (`local`/`tapetide`/`nse`/`hybrid`), boilerplate-stripping extractor (`PyMuPDF`/`Docling`, `25k–50k` token budgets with `[DOC: ...]` stamps), deterministic entity anonymizer with leakage audit, 10Y + 7Y margin-crowding Verified Fact JSON, DuckDB persistence, and 10-ticker milestone gate |
-| Phase 4 | Local MLX LLM & Swiss Tournament | Code Complete (M5 Max MLX Benchmark Ready) | 5 prompt templates (`config/prompts/`), 4-pass KV-prefix-cached `mlx-lm` runner (`MLXLocalLLMBackend` + offline `HeuristicDryRunBackend`), deterministic quote verifier (`>= 0.90` fuzzy threshold), Pass 1 rubric pruning (`50 -> 20`), A/B-swapped Swiss pairwise tournament (`20 -> 10–12`), DuckDB `llm_evaluations`, and blinded 5-graveyard vs 5-compounder milestone gate |
+| Phase 4 | Local MLX LLM & Swiss Tournament | Code Complete (MLX Benchmark Ready) | 5 prompt templates (`config/prompts/`), 4-pass KV-prefix-cached `mlx-lm` runner (`MLXLocalLLMBackend` + offline `HeuristicDryRunBackend`), deterministic quote verifier (`>= 0.90` fuzzy threshold), Pass 1 rubric pruning (`50 -> 20`), A/B-swapped Swiss pairwise tournament (`20 -> 10–12`), DuckDB `llm_evaluations`, and blinded 5-graveyard vs 5-compounder milestone gate |
 | Phase 5 | Reporting, Hysteresis & Alerts | Complete (End-to-End Dry Run Verified) | Kill-Switch Tear-Sheets (Bear Case First, Markdown + HTML, 10-year 2018–2020 & FY21 stress view), 1-page Near-Miss Audit (`#13–#20` + Top 5 Quant Rejects), asymmetric hysteresis + sector/value-chain caps + Indian STCG/LTCG tax-gate, 6-trigger inter-quarter corporate alert monitor, and full `--stage all` CLI orchestrator |
 
 ## Repository Layout
@@ -127,7 +127,7 @@ Run Stage 3 Local LLM Rubric & Swiss Pairwise Tournament (use `--llm-backend mlx
 uv run python run_quarterly.py --stage llm --quarter FY27_Q3 --llm-backend mlx --export-dir data/processed/FY27_Q3
 ```
 
-Benchmark Apple Silicon MLX KV prefix caching on your M5 Max (128 GB):
+Benchmark local MLX KV prefix caching:
 
 ```bash
 uv run python run_quarterly.py --stage benchmark --quarter FY27_Q3 --llm-backend mlx --benchmark-tokens 30000
