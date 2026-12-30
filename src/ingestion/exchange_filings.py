@@ -5,12 +5,14 @@ import time
 from datetime import date
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, urlsplit, urlunsplit
 
 import httpx
 
 from src.utils import parse_date
 
 NSE_HOME_URL = "https://www.nseindia.com"
+NSE_ARCHIVES_BASE_URL = "https://nsearchives.nseindia.com"
 NSE_CORP_ACTIONS_API_URL = "https://www.nseindia.com/api/corporates-corporateActions"
 NSE_SHAREHOLDING_API_URL = "https://www.nseindia.com/api/corporate-share-holdings-master"
 NSE_FINANCIAL_RESULTS_API_URL = "https://www.nseindia.com/api/corporates-financial-results"
@@ -32,6 +34,26 @@ DEFAULT_HEADERS = {
 
 class ExchangeFilingsError(RuntimeError):
     pass
+
+
+def _normalize_nse_url(raw_url: str) -> str:
+    clean = (raw_url or "").strip()
+    if not clean or clean.lower() in {"-", "na", "null"}:
+        return ""
+    if clean.startswith("//"):
+        clean = f"https:{clean}"
+    elif clean.startswith("/"):
+        clean = f"{NSE_ARCHIVES_BASE_URL}{clean}"
+    elif not clean.lower().startswith(("http://", "https://")):
+        clean = f"{NSE_ARCHIVES_BASE_URL}/{clean.lstrip('/')}"
+    parts = urlsplit(clean)
+    encoded_path = quote(parts.path, safe="/:@!$&'()*+,;=-._~%")
+    return urlunsplit((parts.scheme, parts.netloc, encoded_path, parts.query, parts.fragment))
+
+
+def _looks_like_html(text: str) -> bool:
+    head = text.lstrip("\ufeff \t\r\n")[:200].lower()
+    return head.startswith(("<!doctype html", "<html"))
 
 
 def _normalize_corp_action_rows(payload: Any) -> list[dict[str, Any]]:
@@ -256,8 +278,11 @@ class ExchangeFilingsClient:
                     break
         if not xbrl_url:
             return None
-        resp = self._request(xbrl_url, allow_404=True)
-        if resp is None:
+        normalized_url = _normalize_nse_url(xbrl_url)
+        if not normalized_url:
+            return None
+        resp = self._request(normalized_url, allow_404=True)
+        if resp is None or not resp.text.strip() or _looks_like_html(resp.text):
             return None
         xml_text = resp.text
         cache_path.parent.mkdir(parents=True, exist_ok=True)
@@ -324,8 +349,11 @@ class ExchangeFilingsClient:
         results: list[str] = []
         xbrl_dir.mkdir(parents=True, exist_ok=True)
         for idx, url in enumerate(urls):
-            resp = self._request(url, allow_404=True)
-            if resp is None:
+            normalized_url = _normalize_nse_url(url)
+            if not normalized_url:
+                continue
+            resp = self._request(normalized_url, allow_404=True)
+            if resp is None or not resp.text.strip() or _looks_like_html(resp.text):
                 continue
             xml_text = resp.text
             out_path = primary_path if idx == 0 else xbrl_dir / f"{symbol}_{basis}_{idx}.xml"
@@ -409,11 +437,15 @@ class ExchangeFilingsClient:
     ) -> Path | None:
         if dest_path.exists() and not force_refresh:
             return dest_path
-        clean_url = (url or "").strip()
+        clean_url = _normalize_nse_url(url)
         if not clean_url:
             return None
         resp = self._request(clean_url, allow_404=True)
         if resp is None or not resp.content:
+            return None
+        if dest_path.suffix.lower() == ".pdf" and _looks_like_html(
+            resp.content[:256].decode("utf-8", errors="ignore")
+        ):
             return None
         dest_path.parent.mkdir(parents=True, exist_ok=True)
         dest_path.write_bytes(resp.content)

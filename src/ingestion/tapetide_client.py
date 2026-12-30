@@ -8,6 +8,7 @@ import time
 from datetime import date
 from pathlib import Path
 from typing import Any, Protocol
+from urllib.parse import quote
 
 import httpx
 from pydantic import BaseModel
@@ -443,6 +444,10 @@ class TapetideMCPClient:
         *,
         token: str | None = None,
         client: httpx.Client | None = None,
+        max_retries: int = 3,
+        backoff_seconds: float = 0.8,
+        use_cache: bool = True,
+        force_refresh: bool = False,
     ) -> None:
         self._config = config
         self._token = token if token is not None else os.environ.get(config.token_env, "")
@@ -453,10 +458,33 @@ class TapetideMCPClient:
             timeout=config.timeout_seconds,
             follow_redirects=True,
         )
+        self._max_retries = max(1, max_retries)
+        self._backoff_seconds = max(0.0, backoff_seconds)
+        self._use_cache = use_cache
+        self._force_refresh = force_refresh
         self._session_id: str | None = None
         self._request_id = 0
         self._initialized = False
         self._last_call_ts = 0.0
+
+    def _read_cache(self, path: Path) -> dict[str, Any] | None:
+        self._ensure_initialized()
+        if not self._use_cache or self._force_refresh or not path.exists():
+            return None
+        try:
+            parsed = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return parsed if isinstance(parsed, dict) else None
+
+    def _retry_sleep(self, attempt: int, retry_after: str | None = None) -> None:
+        if retry_after:
+            delay = parse_float(retry_after)
+            if delay is not None and delay > 0:
+                time.sleep(min(delay, 30.0))
+                return
+        if self._backoff_seconds > 0:
+            time.sleep(self._backoff_seconds * (2**attempt))
 
     def _require_token(self) -> str:
         if not self._token.strip():
@@ -483,8 +511,6 @@ class TapetideMCPClient:
         notify: bool = False,
     ) -> dict[str, Any] | None:
         token = self._require_token()
-        self._throttle()
-
         msg: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
         if params is not None:
             msg["params"] = params
@@ -492,34 +518,62 @@ class TapetideMCPClient:
             self._request_id += 1
             msg["id"] = self._request_id
 
-        headers = {
-            "Authorization": f"Bearer {token}",
-            "Accept": "application/json, text/event-stream",
-            "Content-Type": "application/json",
-            "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
-        }
-        if self._session_id:
-            headers["Mcp-Session-Id"] = self._session_id
+        last_error: Exception | None = None
+        resp: httpx.Response | None = None
+        for attempt in range(self._max_retries):
+            self._throttle()
+            headers = {
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/json, text/event-stream",
+                "Content-Type": "application/json",
+                "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
+            }
+            if self._session_id:
+                headers["Mcp-Session-Id"] = self._session_id
+            try:
+                resp = self._client.post("/mcp", json=msg, headers=headers)
+            except httpx.HTTPError as exc:
+                last_error = exc
+                if attempt + 1 < self._max_retries:
+                    self._retry_sleep(attempt)
+                    continue
+                raise TapetideError(f"Tapetide MCP {method} transport error: {exc}") from exc
 
-        resp = self._client.post("/mcp", json=msg, headers=headers)
-        if resp.headers.get("mcp-session-id"):
-            self._session_id = resp.headers["mcp-session-id"]
-        if resp.status_code in {401, 402, 403}:
-            raise TapetideSubscriptionRequiredError(
-                f"Tapetide MCP {method} refused (HTTP {resp.status_code}): {resp.text[:200]}"
-            )
-        if notify:
-            return None
-        if resp.status_code >= 400:
-            raise TapetideError(
-                f"Tapetide MCP {method} failed (HTTP {resp.status_code}): {resp.text[:200]}"
-            )
+            if resp.headers.get("mcp-session-id"):
+                self._session_id = resp.headers["mcp-session-id"]
+            if resp.status_code in {401, 402, 403}:
+                raise TapetideSubscriptionRequiredError(
+                    f"Tapetide MCP {method} refused (HTTP {resp.status_code}): {resp.text[:200]}"
+                )
+            if resp.status_code in {429, 500, 502, 503, 504}:
+                last_error = TapetideError(
+                    f"Tapetide MCP {method} failed (HTTP {resp.status_code}): {resp.text[:200]}"
+                )
+                if attempt + 1 < self._max_retries:
+                    self._retry_sleep(attempt, resp.headers.get("Retry-After"))
+                    continue
+                raise last_error
+            if notify:
+                return None
+            if resp.status_code >= 400:
+                raise TapetideError(
+                    f"Tapetide MCP {method} failed (HTTP {resp.status_code}): {resp.text[:200]}"
+                )
+            break
+
+        if resp is None:
+            raise TapetideError(f"Tapetide MCP {method} failed: {last_error}")
 
         content_type = resp.headers.get("content-type", "").lower()
         if "text/event-stream" in content_type or resp.text.lstrip().startswith("data:"):
             messages = _extract_sse_messages(resp.text)
         else:
-            parsed = resp.json()
+            try:
+                parsed = resp.json()
+            except ValueError as exc:
+                raise TapetideError(
+                    f"Tapetide MCP {method} returned invalid JSON: {resp.text[:200]}"
+                ) from exc
             messages = [parsed] if isinstance(parsed, dict) else []
 
         reply = next((m for m in messages if m.get("id") == msg["id"]), None)
@@ -588,10 +642,12 @@ class TapetideMCPClient:
         max_rank: int,
         page_size: int = 50,
     ) -> list[TapetideScreenerRow]:
-        collected: list[TapetideScreenerRow] = []
-        start_page = max(1, ((min_rank - 1) // page_size) + 1)
-        end_page = ((max_rank - 1) // page_size) + 1
-        for page in range(start_page, end_page + 1):
+        collected_nse: list[TapetideScreenerRow] = []
+        seen_symbols: set[str] = set()
+        raw_fetched = 0
+        max_pages = max(2, ((max_rank * 2) // max(1, page_size)) + 3)
+
+        for page in range(1, max_pages + 1):
             payload = self.call_tool(
                 "screen_stocks",
                 {
@@ -602,25 +658,55 @@ class TapetideMCPClient:
                     "page": page,
                 },
             )
-            page_rows, _ = parse_screen_stocks_response(payload, nse_only=True)
-            offset = (page - 1) * page_size
-            for idx, row in enumerate(page_rows, start=1):
-                rank = offset + idx
-                if min_rank <= rank <= max_rank:
-                    collected.append(row.model_copy(update={"mcap_rank": rank}))
+            raw_page = payload.get("results") or []
+            if not raw_page:
+                break
+            raw_fetched += len(raw_page)
+            page_rows, total_results = parse_screen_stocks_response(payload, nse_only=True)
+            for row in page_rows:
+                if row.symbol not in seen_symbols:
+                    seen_symbols.add(row.symbol)
+                    collected_nse.append(row)
+            if total_results > 0 and raw_fetched >= total_results:
+                break
+            if len(raw_page) < page_size:
+                break
+            if len(collected_nse) >= max_rank:
+                break
+
+        if collected_nse and all(r.mcap_rank is not None for r in collected_nse):
+            selected = [
+                r
+                for r in collected_nse
+                if r.mcap_rank is not None and min_rank <= r.mcap_rank <= max_rank
+            ]
+        else:
+            ranked = [
+                r.model_copy(update={"mcap_rank": idx})
+                for idx, r in enumerate(collected_nse, start=1)
+            ]
+            selected = [
+                r for r in ranked if r.mcap_rank is not None and min_rank <= r.mcap_rank <= max_rank
+            ]
+
         self._write_cache(
             self._fixture_dir / "screen_stocks.json",
             {
-                "results": [r.model_dump(mode="json") for r in collected],
-                "total_results": len(collected),
+                "results": [r.model_dump(mode="json") for r in selected],
+                "total_results": len(selected),
             },
         )
-        return collected
+        return selected
 
     def get_stock_metadata(self, ticker: str) -> TapetideStockMetadata | None:
         symbol = ticker.strip().upper()
-        payload = self.call_tool("search_stocks", {"query": symbol})
-        self._write_cache(self._fixture_dir / "metadata" / f"{symbol}.json", payload)
+        cache_path = self._fixture_dir / "metadata" / f"{symbol}.json"
+        cached = self._read_cache(cache_path)
+        payload = (
+            cached if cached is not None else self.call_tool("search_stocks", {"query": symbol})
+        )
+        if cached is None:
+            self._write_cache(cache_path, payload)
         return parse_search_stocks_response(payload, symbol)
 
     def get_price_history(
@@ -630,11 +716,18 @@ class TapetideMCPClient:
         interval: str = "daily",
     ) -> list[TapetidePriceBar]:
         symbol = ticker.strip().upper()
-        payload = self.call_tool(
-            "get_price_history",
-            {"symbol": symbol, "days": days, "interval": interval},
+        cache_path = self._fixture_dir / "prices" / f"{symbol}.json"
+        cached = self._read_cache(cache_path)
+        payload = (
+            cached
+            if cached is not None
+            else self.call_tool(
+                "get_price_history",
+                {"symbol": symbol, "days": days, "interval": interval},
+            )
         )
-        self._write_cache(self._fixture_dir / "prices" / f"{symbol}.json", payload)
+        if cached is None:
+            self._write_cache(cache_path, payload)
         return parse_price_history_response(payload)
 
     def get_identifiers_asof(
@@ -643,11 +736,18 @@ class TapetideMCPClient:
         as_of_date: date,
     ) -> dict[str, str] | None:
         symbol = ticker.strip().upper()
-        payload = self.call_tool(
-            "get_identifiers_asof",
-            {"symbol": symbol, "date": as_of_date.isoformat()},
+        cache_path = self._fixture_dir / "identifiers" / f"{symbol}.json"
+        cached = self._read_cache(cache_path)
+        payload = (
+            cached
+            if cached is not None
+            else self.call_tool(
+                "get_identifiers_asof",
+                {"symbol": symbol, "date": as_of_date.isoformat()},
+            )
         )
-        self._write_cache(self._fixture_dir / "identifiers" / f"{symbol}.json", payload)
+        if cached is None:
+            self._write_cache(cache_path, payload)
         raw_data = payload.get("data")
         data = raw_data if isinstance(raw_data, dict) else payload
         return {str(k): str(v) for k, v in data.items() if v is not None}
@@ -662,34 +762,50 @@ class TapetideMCPClient:
         as_of: date | None = None,
     ) -> dict[str, Any]:
         symbol = ticker.strip().upper()
+        cache_name = (
+            f"{symbol}_{basis}.json" if section is None else f"{symbol}_{basis}_{section}.json"
+        )
+        cache_path = self._fixture_dir / "financials" / cache_name
+        cached = self._read_cache(cache_path)
+        if cached is not None:
+            return cached
         args: dict[str, Any] = {"symbol": symbol, "basis": basis, "periods": periods}
         if section is not None:
             args["section"] = section
         if as_of is not None:
             args["as_of"] = as_of.isoformat()
         payload = self.call_tool("get_financials", args)
-        cache_name = (
-            f"{symbol}_{basis}.json" if section is None else f"{symbol}_{basis}_{section}.json"
-        )
-        self._write_cache(self._fixture_dir / "financials" / cache_name, payload)
+        self._write_cache(cache_path, payload)
         return payload
 
     def get_shareholding(self, ticker: str) -> dict[str, Any]:
         symbol = ticker.strip().upper()
+        cache_path = self._fixture_dir / "shareholding" / f"{symbol}.json"
+        cached = self._read_cache(cache_path)
+        if cached is not None:
+            return cached
         payload = self.call_tool("get_shareholding", {"symbol": symbol})
-        self._write_cache(self._fixture_dir / "shareholding" / f"{symbol}.json", payload)
+        self._write_cache(cache_path, payload)
         return payload
 
     def get_promoter_pledge(self, ticker: str, *, quarters: int = 12) -> dict[str, Any]:
         symbol = ticker.strip().upper()
+        cache_path = self._fixture_dir / "pledge" / f"{symbol}.json"
+        cached = self._read_cache(cache_path)
+        if cached is not None:
+            return cached
         payload = self.call_tool("get_promoter_pledge", {"symbol": symbol, "quarters": quarters})
-        self._write_cache(self._fixture_dir / "pledge" / f"{symbol}.json", payload)
+        self._write_cache(cache_path, payload)
         return payload
 
     def get_corporate_actions(self, ticker: str, *, limit: int = 50) -> dict[str, Any]:
         symbol = ticker.strip().upper()
+        cache_path = self._fixture_dir / "corp_actions" / f"{symbol}.json"
+        cached = self._read_cache(cache_path)
+        if cached is not None:
+            return cached
         payload = self.call_tool("get_corporate_actions", {"symbol": symbol, "limit": limit})
-        self._write_cache(self._fixture_dir / "corp_actions" / f"{symbol}.json", payload)
+        self._write_cache(cache_path, payload)
         return payload
 
     def get_lender_metrics(
@@ -700,13 +816,17 @@ class TapetideMCPClient:
         as_of: date | None = None,
     ) -> dict[str, Any]:
         symbol = ticker.strip().upper()
+        cache_path = self._fixture_dir / "lender_metrics" / f"{symbol}.json"
+        cached = self._read_cache(cache_path)
+        if cached is not None:
+            return cached
         args: dict[str, Any] = {"symbol": symbol}
         if basis is not None:
             args["basis"] = basis
         if as_of is not None:
             args["as_of"] = as_of.isoformat()
         payload = self.call_tool("get_lender_metrics", args)
-        self._write_cache(self._fixture_dir / "lender_metrics" / f"{symbol}.json", payload)
+        self._write_cache(cache_path, payload)
         return payload
 
     def list_company_documents(
@@ -717,19 +837,24 @@ class TapetideMCPClient:
         limit: int = 20,
     ) -> dict[str, Any]:
         symbol = ticker.strip().upper()
+        cache_path = self._fixture_dir / "documents" / f"{symbol}_list.json"
+        cached = self._read_cache(cache_path)
+        if cached is not None:
+            return cached
         args: dict[str, Any] = {"symbol": symbol, "limit": limit}
         if doc_types is not None:
             args["doc_types"] = doc_types
         payload = self.call_tool("list_company_documents", args)
-        self._write_cache(self._fixture_dir / "documents" / f"{symbol}_list.json", payload)
+        self._write_cache(cache_path, payload)
         return payload
 
     def read_document(self, document_id: str) -> dict[str, Any]:
+        cache_path = self._fixture_dir / "documents" / f"{_safe_doc_id(document_id)}.json"
+        cached = self._read_cache(cache_path)
+        if cached is not None:
+            return cached
         payload = self.call_tool("read_document", {"document_id": document_id})
-        self._write_cache(
-            self._fixture_dir / "documents" / f"{_safe_doc_id(document_id)}.json",
-            payload,
-        )
+        self._write_cache(cache_path, payload)
         return payload
 
     def close(self) -> None:
@@ -746,6 +871,10 @@ class TapetideRESTClient:
         *,
         token: str | None = None,
         client: httpx.Client | None = None,
+        max_retries: int = 3,
+        backoff_seconds: float = 0.8,
+        use_cache: bool = True,
+        force_refresh: bool = False,
     ) -> None:
         self._config = config
         self._token = token if token is not None else os.environ.get(config.token_env, "")
@@ -756,6 +885,10 @@ class TapetideRESTClient:
             timeout=config.timeout_seconds,
             follow_redirects=True,
         )
+        self._max_retries = max(1, max_retries)
+        self._backoff_seconds = max(0.0, backoff_seconds)
+        self._use_cache = use_cache
+        self._force_refresh = force_refresh
         self._last_call_ts = 0.0
 
     def _require_token(self) -> str:
@@ -775,30 +908,73 @@ class TapetideRESTClient:
             time.sleep(interval - elapsed)
         self._last_call_ts = time.monotonic()
 
+    def _retry_sleep(self, attempt: int, retry_after: str | None = None) -> None:
+        if retry_after:
+            delay = parse_float(retry_after)
+            if delay is not None and delay > 0:
+                time.sleep(min(delay, 30.0))
+                return
+        if self._backoff_seconds > 0:
+            time.sleep(self._backoff_seconds * (2**attempt))
+
+    def _read_cache(self, path: Path) -> dict[str, Any] | None:
+        self._require_token()
+        if not self._use_cache or self._force_refresh or not path.exists():
+            return None
+        try:
+            parsed = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return parsed if isinstance(parsed, dict) else None
+
     def _write_cache(self, path: Path, payload: dict[str, Any]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(payload), encoding="utf-8")
 
     def _get(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         token = self._require_token()
-        self._throttle()
         headers = {
             "Authorization": f"Bearer {token}",
             "Accept": "application/json",
         }
-        resp = self._client.get(path, params=params, headers=headers)
-        if resp.status_code in {401, 402, 403}:
-            raise TapetideSubscriptionRequiredError(
-                f"Tapetide REST GET {path} refused (HTTP {resp.status_code}): {resp.text[:200]}"
-            )
-        if resp.status_code >= 400:
-            raise TapetideError(
-                f"Tapetide REST GET {path} failed (HTTP {resp.status_code}): {resp.text[:200]}"
-            )
-        parsed = resp.json()
-        if not isinstance(parsed, dict):
-            raise TapetideError(f"Tapetide REST GET {path} returned non-object JSON payload")
-        return parsed
+        last_error: Exception | None = None
+        for attempt in range(self._max_retries):
+            self._throttle()
+            try:
+                resp = self._client.get(path, params=params, headers=headers)
+            except httpx.HTTPError as exc:
+                last_error = exc
+                if attempt + 1 < self._max_retries:
+                    self._retry_sleep(attempt)
+                    continue
+                raise TapetideError(f"Tapetide REST GET {path} transport error: {exc}") from exc
+
+            if resp.status_code in {401, 402, 403}:
+                raise TapetideSubscriptionRequiredError(
+                    f"Tapetide REST GET {path} refused (HTTP {resp.status_code}): {resp.text[:200]}"
+                )
+            if resp.status_code in {429, 500, 502, 503, 504}:
+                last_error = TapetideError(
+                    f"Tapetide REST GET {path} failed (HTTP {resp.status_code}): {resp.text[:200]}"
+                )
+                if attempt + 1 < self._max_retries:
+                    self._retry_sleep(attempt, resp.headers.get("Retry-After"))
+                    continue
+                raise last_error
+            if resp.status_code >= 400:
+                raise TapetideError(
+                    f"Tapetide REST GET {path} failed (HTTP {resp.status_code}): {resp.text[:200]}"
+                )
+            try:
+                parsed = resp.json()
+            except ValueError as exc:
+                raise TapetideError(
+                    f"Tapetide REST GET {path} returned invalid JSON: {resp.text[:200]}"
+                ) from exc
+            if not isinstance(parsed, dict):
+                raise TapetideError(f"Tapetide REST GET {path} returned non-object JSON payload")
+            return parsed
+        raise TapetideError(f"Tapetide REST GET {path} failed: {last_error}")
 
     def screen_by_mcap(
         self,
@@ -806,10 +982,12 @@ class TapetideRESTClient:
         max_rank: int,
         page_size: int = 50,
     ) -> list[TapetideScreenerRow]:
-        collected: list[TapetideScreenerRow] = []
-        start_page = max(1, ((min_rank - 1) // page_size) + 1)
-        end_page = ((max_rank - 1) // page_size) + 1
-        for page in range(start_page, end_page + 1):
+        collected_nse: list[TapetideScreenerRow] = []
+        seen_symbols: set[str] = set()
+        raw_fetched = 0
+        max_pages = max(2, ((max_rank * 2) // max(1, page_size)) + 3)
+
+        for page in range(1, max_pages + 1):
             payload = self._get(
                 "/v1/screener",
                 params={
@@ -820,25 +998,57 @@ class TapetideRESTClient:
                     "page": page,
                 },
             )
-            page_rows, _ = parse_screen_stocks_response(payload, nse_only=True)
-            offset = (page - 1) * page_size
-            for idx, row in enumerate(page_rows, start=1):
-                rank = offset + idx
-                if min_rank <= rank <= max_rank:
-                    collected.append(row.model_copy(update={"mcap_rank": rank}))
+            raw_page = payload.get("results") or []
+            if not raw_page:
+                break
+            raw_fetched += len(raw_page)
+            page_rows, total_results = parse_screen_stocks_response(payload, nse_only=True)
+            for row in page_rows:
+                if row.symbol not in seen_symbols:
+                    seen_symbols.add(row.symbol)
+                    collected_nse.append(row)
+            if total_results > 0 and raw_fetched >= total_results:
+                break
+            if len(raw_page) < page_size:
+                break
+            if len(collected_nse) >= max_rank:
+                break
+
+        if collected_nse and all(r.mcap_rank is not None for r in collected_nse):
+            selected = [
+                r
+                for r in collected_nse
+                if r.mcap_rank is not None and min_rank <= r.mcap_rank <= max_rank
+            ]
+        else:
+            ranked = [
+                r.model_copy(update={"mcap_rank": idx})
+                for idx, r in enumerate(collected_nse, start=1)
+            ]
+            selected = [
+                r for r in ranked if r.mcap_rank is not None and min_rank <= r.mcap_rank <= max_rank
+            ]
+
         self._write_cache(
             self._fixture_dir / "screen_stocks.json",
             {
-                "results": [r.model_dump(mode="json") for r in collected],
-                "total_results": len(collected),
+                "results": [r.model_dump(mode="json") for r in selected],
+                "total_results": len(selected),
             },
         )
-        return collected
+        return selected
 
     def get_stock_metadata(self, ticker: str) -> TapetideStockMetadata | None:
         symbol = ticker.strip().upper()
-        payload = self._get("/v1/stocks/search", params={"query": symbol})
-        self._write_cache(self._fixture_dir / "metadata" / f"{symbol}.json", payload)
+        cache_path = self._fixture_dir / "metadata" / f"{symbol}.json"
+        cached = self._read_cache(cache_path)
+        payload = (
+            cached
+            if cached is not None
+            else self._get("/v1/stocks/search", params={"query": symbol})
+        )
+        if cached is None:
+            self._write_cache(cache_path, payload)
         if isinstance(payload.get("data"), list):
             return parse_search_stocks_response(payload, symbol)
         return parse_company_profile_response(payload, symbol)
@@ -850,11 +1060,15 @@ class TapetideRESTClient:
         interval: str = "daily",
     ) -> list[TapetidePriceBar]:
         symbol = ticker.strip().upper()
+        cache_path = self._fixture_dir / "prices" / f"{symbol}.json"
+        cached = self._read_cache(cache_path)
+        if cached is not None:
+            return parse_price_history_response(cached)
         payload = self._get(
-            f"/v1/stocks/{symbol}/prices",
+            f"/v1/stocks/{quote(symbol, safe='')}/prices",
             params={"days": days, "interval": interval},
         )
-        self._write_cache(self._fixture_dir / "prices" / f"{symbol}.json", payload)
+        self._write_cache(cache_path, payload)
         return parse_price_history_response(payload)
 
     def get_identifiers_asof(
@@ -863,11 +1077,18 @@ class TapetideRESTClient:
         as_of_date: date,
     ) -> dict[str, str] | None:
         symbol = ticker.strip().upper()
-        payload = self._get(
-            f"/v1/stocks/{symbol}/identifiers",
-            params={"date": as_of_date.isoformat()},
+        cache_path = self._fixture_dir / "identifiers" / f"{symbol}.json"
+        cached = self._read_cache(cache_path)
+        payload = (
+            cached
+            if cached is not None
+            else self._get(
+                f"/v1/stocks/{quote(symbol, safe='')}/identifiers",
+                params={"date": as_of_date.isoformat()},
+            )
         )
-        self._write_cache(self._fixture_dir / "identifiers" / f"{symbol}.json", payload)
+        if cached is None:
+            self._write_cache(cache_path, payload)
         raw_data = payload.get("data")
         data = raw_data if isinstance(raw_data, dict) else payload
         return {str(k): str(v) for k, v in data.items() if v is not None}
@@ -882,34 +1103,56 @@ class TapetideRESTClient:
         as_of: date | None = None,
     ) -> dict[str, Any]:
         symbol = ticker.strip().upper()
+        cache_name = (
+            f"{symbol}_{basis}.json" if section is None else f"{symbol}_{basis}_{section}.json"
+        )
+        cache_path = self._fixture_dir / "financials" / cache_name
+        cached = self._read_cache(cache_path)
+        if cached is not None:
+            return cached
         params: dict[str, Any] = {"basis": basis, "periods": periods}
         if section is not None:
             params["section"] = section
         if as_of is not None:
             params["as_of"] = as_of.isoformat()
-        payload = self._get(f"/v1/stocks/{symbol}/financials", params=params)
-        cache_name = (
-            f"{symbol}_{basis}.json" if section is None else f"{symbol}_{basis}_{section}.json"
-        )
-        self._write_cache(self._fixture_dir / "financials" / cache_name, payload)
+        payload = self._get(f"/v1/stocks/{quote(symbol, safe='')}/financials", params=params)
+        self._write_cache(cache_path, payload)
         return payload
 
     def get_shareholding(self, ticker: str) -> dict[str, Any]:
         symbol = ticker.strip().upper()
-        payload = self._get(f"/v1/stocks/{symbol}/shareholding")
-        self._write_cache(self._fixture_dir / "shareholding" / f"{symbol}.json", payload)
+        cache_path = self._fixture_dir / "shareholding" / f"{symbol}.json"
+        cached = self._read_cache(cache_path)
+        if cached is not None:
+            return cached
+        payload = self._get(f"/v1/stocks/{quote(symbol, safe='')}/shareholding")
+        self._write_cache(cache_path, payload)
         return payload
 
     def get_promoter_pledge(self, ticker: str, *, quarters: int = 12) -> dict[str, Any]:
         symbol = ticker.strip().upper()
-        payload = self._get(f"/v1/stocks/{symbol}/pledge", params={"quarters": quarters})
-        self._write_cache(self._fixture_dir / "pledge" / f"{symbol}.json", payload)
+        cache_path = self._fixture_dir / "pledge" / f"{symbol}.json"
+        cached = self._read_cache(cache_path)
+        if cached is not None:
+            return cached
+        payload = self._get(
+            f"/v1/stocks/{quote(symbol, safe='')}/pledge",
+            params={"quarters": quarters},
+        )
+        self._write_cache(cache_path, payload)
         return payload
 
     def get_corporate_actions(self, ticker: str, *, limit: int = 50) -> dict[str, Any]:
         symbol = ticker.strip().upper()
-        payload = self._get(f"/v1/stocks/{symbol}/corporate-actions", params={"limit": limit})
-        self._write_cache(self._fixture_dir / "corp_actions" / f"{symbol}.json", payload)
+        cache_path = self._fixture_dir / "corp_actions" / f"{symbol}.json"
+        cached = self._read_cache(cache_path)
+        if cached is not None:
+            return cached
+        payload = self._get(
+            f"/v1/stocks/{quote(symbol, safe='')}/corporate-actions",
+            params={"limit": limit},
+        )
+        self._write_cache(cache_path, payload)
         return payload
 
     def get_lender_metrics(
@@ -920,13 +1163,17 @@ class TapetideRESTClient:
         as_of: date | None = None,
     ) -> dict[str, Any]:
         symbol = ticker.strip().upper()
+        cache_path = self._fixture_dir / "lender_metrics" / f"{symbol}.json"
+        cached = self._read_cache(cache_path)
+        if cached is not None:
+            return cached
         params: dict[str, Any] = {}
         if basis is not None:
             params["basis"] = basis
         if as_of is not None:
             params["as_of"] = as_of.isoformat()
-        payload = self._get(f"/v1/stocks/{symbol}/lender-metrics", params=params)
-        self._write_cache(self._fixture_dir / "lender_metrics" / f"{symbol}.json", payload)
+        payload = self._get(f"/v1/stocks/{quote(symbol, safe='')}/lender-metrics", params=params)
+        self._write_cache(cache_path, payload)
         return payload
 
     def list_company_documents(
@@ -937,19 +1184,24 @@ class TapetideRESTClient:
         limit: int = 20,
     ) -> dict[str, Any]:
         symbol = ticker.strip().upper()
+        cache_path = self._fixture_dir / "documents" / f"{symbol}_list.json"
+        cached = self._read_cache(cache_path)
+        if cached is not None:
+            return cached
         params: dict[str, Any] = {"limit": limit}
         if doc_types:
             params["doc_types"] = ",".join(doc_types)
-        payload = self._get(f"/v1/stocks/{symbol}/documents", params=params)
-        self._write_cache(self._fixture_dir / "documents" / f"{symbol}_list.json", payload)
+        payload = self._get(f"/v1/stocks/{quote(symbol, safe='')}/documents", params=params)
+        self._write_cache(cache_path, payload)
         return payload
 
     def read_document(self, document_id: str) -> dict[str, Any]:
-        payload = self._get(f"/v1/documents/{document_id}")
-        self._write_cache(
-            self._fixture_dir / "documents" / f"{_safe_doc_id(document_id)}.json",
-            payload,
-        )
+        cache_path = self._fixture_dir / "documents" / f"{_safe_doc_id(document_id)}.json"
+        cached = self._read_cache(cache_path)
+        if cached is not None:
+            return cached
+        payload = self._get(f"/v1/documents/{quote(document_id, safe='')}")
+        self._write_cache(cache_path, payload)
         return payload
 
     def close(self) -> None:
@@ -957,11 +1209,15 @@ class TapetideRESTClient:
             self._client.close()
 
 
-def create_tapetide_client(config: TapetideConfig) -> TapetideClient:
+def create_tapetide_client(
+    config: TapetideConfig,
+    *,
+    force_refresh: bool = False,
+) -> TapetideClient:
     if config.mode == "stub":
         return StubTapetideClient(fixture_dir=config.fixture_dir)
     if config.mode == "mcp":
-        return TapetideMCPClient(config)
+        return TapetideMCPClient(config, force_refresh=force_refresh)
     if config.mode == "rest":
-        return TapetideRESTClient(config)
+        return TapetideRESTClient(config, force_refresh=force_refresh)
     raise ValueError(f"Unsupported tapetide mode: {config.mode!r}")

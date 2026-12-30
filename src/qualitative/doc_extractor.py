@@ -83,8 +83,9 @@ _AR_HEADING_PATTERNS: tuple[tuple[str, int, re.Pattern[str]], ...] = (
     ),
 )
 
+_TOC_ENTRY_RE = re.compile(r"(?:\.{2,}|\s{3,})\s*\d{1,4}\s*$")
 _OTHER_MAJOR_HEADING_RE = re.compile(
-    r"^(?:#{1,3}\s+[A-Z]|"
+    r"^(?:#\s+[A-Z]|"
     r"note\s+\d+[\s.:\u2013-]+[A-Z]|"
     r"(?:corporate\s+governance\s+report|board['\u2019]?s?\s+report|directors['\u2019]?\s+report|"
     r"standalone\s+balance\s+sheet|consolidated\s+balance\s+sheet|"
@@ -231,7 +232,7 @@ def extract_text_from_file(path: Path) -> str:
 
 def _is_ar_keep_heading(line: str) -> str | None:
     stripped = line.strip()
-    if not stripped or len(stripped) > 160:
+    if not stripped or len(stripped) > 160 or _TOC_ENTRY_RE.search(stripped):
         return None
     for section_name, _, pattern in _AR_HEADING_PATTERNS:
         if pattern.match(stripped):
@@ -252,7 +253,7 @@ def strip_boilerplate(text: str) -> str:
             if not skipping and kept and kept[-1] != "":
                 kept.append("")
             continue
-        if _PAGE_NOISE_RE.match(stripped):
+        if _PAGE_NOISE_RE.match(stripped) or _TOC_ENTRY_RE.search(stripped):
             continue
 
         is_keep_heading = _is_ar_keep_heading(stripped) is not None

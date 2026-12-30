@@ -107,8 +107,8 @@ Generates manual 10-year review packages, enforces asymmetric entry/exit and Ind
 
 ### Verified Offline (Automated)
 
-- **Test Suite:** `83/83` tests passing (`pytest -v`), covering Phase 1 universe builder, Phase 2 accounting guards, 18/18 graveyard forensic gate + raw-filing XBRL/Screener parsers + 350-stock scale dry run, Phase 3 10-ticker extraction/anonymization gate, Phase 4 quote verification + KV-cache reuse + A/B position-bias neutralization + 5-graveyard vs. 5-compounder blinded separation gate, and Phase 5 Kill-Switch tear-sheets + hysteresis/tax-gate + 6-trigger alerts + full `--stage all` CLI dry run.
-- **Code Quality:** `ruff check`, extended `ruff check --select E,F,I,W,B,UP,SIM,C4,PIE,RET,ERA,PERF,RUF`, and `ruff format --check` all pass across 47 Python files (zero comments, zero docstrings).
+- **Test Suite:** `89/89` tests passing (`pytest -v`), covering Phase 1 universe builder, Phase 2 accounting guards, 18/18 graveyard forensic gate + raw-filing XBRL/Screener parsers + 350-stock scale dry run, Phase 3 10-ticker extraction/anonymization gate, Phase 4 quote verification + KV-cache reuse + A/B position-bias neutralization + 5-graveyard vs. 5-compounder blinded separation gate, Phase 5 Kill-Switch tear-sheets + hysteresis/tax-gate + 6-trigger alerts + full `--stage all` CLI dry run, and hardening regression tests (retries, URL encoding, standalone fallback, corrupt XML/zip isolation, LLM resume).
+- **Code Quality:** `ruff check`, extended `ruff check --select E,F,I,W,B,UP,SIM,C4,PIE,RET,ERA,PERF,RUF`, and `ruff format --check` all pass across 48 Python files (zero comments, zero docstrings).
 - **Live Data Persisted:** Phase 1 `FY27_Q3` universe snapshot persisted in `data/pipeline.duckdb` (`264` survivors, `87` exclusions).
 
 ### Pending Live-Environment Validation
@@ -217,6 +217,7 @@ uv run python run_quarterly.py --stage all --quarter FY27_Q3 --source hybrid
 | `--no-anonymize` | Disable entity anonymization when building Phase 3 qualitative dossiers |
 | `--llm-backend {mlx,heuristic}` | Override local LLM backend (`mlx` for Apple Silicon `mlx-lm`, `heuristic` for offline dry runs) |
 | `--mlx-model MODEL_ID` | Override MLX model ID from `settings.yaml` |
+| `--resume` | Resume Stage 3 LLM evaluation from persisted DuckDB rows for the quarter |
 | `--alert-days N` | Lookback window in days for inter-quarter corporate announcement alerts |
 | `--benchmark-tokens N` | Synthetic dossier token count for `--stage benchmark` (default: `30000`) |
 

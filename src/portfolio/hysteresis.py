@@ -436,15 +436,19 @@ def evaluate_portfolio_hysteresis(
             )
             continue
 
+        existing_sector_val = sector_values.get(sector, 0.0)
         prospective_denom = (
             max(running_total_val + unit_weight_val, unit_weight_val)
             if not use_equal_slots
             else float(slot_denom)
         )
         prospective_sector_pct = (
-            (sector_values.get(sector, 0.0) + unit_weight_val) / prospective_denom
+            (existing_sector_val + unit_weight_val) / prospective_denom
         ) * 100.0
-        if prospective_sector_pct > p_cfg.max_sector_weight_pct + 1e-6:
+        if (
+            existing_sector_val > 0.0
+            and prospective_sector_pct > p_cfg.max_sector_weight_pct + 1e-6
+        ):
             decisions.append(
                 HysteresisDecision(
                     ticker=symbol,
@@ -532,8 +536,30 @@ def run_portfolio_hysteresis_review(
     finally:
         conn.close()
 
+    db_streak_by_ticker = {
+        str(r["ticker"]).upper(): int(r.get("consecutive_low_rank_quarters") or 0)
+        for r in db_pos_rows
+    }
     if positions_file is not None and positions_file.exists():
         positions = load_positions_file(positions_file)
+        has_streak_col = False
+        if positions_file.suffix.lower() == ".csv":
+            with positions_file.open(encoding="utf-8-sig", newline="") as fh:
+                header_row = next(csv.reader(fh), [])
+            has_streak_col = any(
+                c.strip().lower() == "consecutive_low_rank_quarters" for c in header_row
+            )
+        if not has_streak_col:
+            positions = [
+                p.model_copy(
+                    update={
+                        "consecutive_low_rank_quarters": db_streak_by_ticker.get(
+                            p.ticker.upper(), p.consecutive_low_rank_quarters
+                        )
+                    }
+                )
+                for p in positions
+            ]
     else:
         positions = [
             PortfolioPosition(

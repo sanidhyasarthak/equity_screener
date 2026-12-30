@@ -641,6 +641,11 @@ def parse_args() -> argparse.Namespace:
         help="Override MLX model identifier from settings.yaml.",
     )
     parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Resume Stage 3 LLM evaluation from persisted DuckDB rows for the quarter.",
+    )
+    parser.add_argument(
         "--alert-days",
         dest="alert_days",
         type=int,
@@ -755,6 +760,7 @@ def main() -> None:
             backend_override=args.llm_backend,
             model_override=args.mlx_model,
             tickers=ticker_filter,
+            resume=args.resume,
         )
         if args.export_dir:
             l_exported = export_llm_evaluations(llm_res, Path(args.export_dir))

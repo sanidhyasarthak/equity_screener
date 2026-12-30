@@ -169,7 +169,7 @@ def run_quant_screen(
     notes: list[str] = list(freeze_warnings)
     try:
         if source in {"hybrid", "tapetide"}:
-            tapetide_client = create_tapetide_client(settings.tapetide)
+            tapetide_client = create_tapetide_client(settings.tapetide, force_refresh=force_refresh)
         if active_exchange_client is None and source in {"hybrid", "nse"}:
             owned_exchange_client = ExchangeFilingsClient()
             active_exchange_client = owned_exchange_client

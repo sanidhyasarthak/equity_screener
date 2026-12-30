@@ -620,7 +620,8 @@ def _build_records_from_tapetide(
     raw_dir: Path,
     local_dir: Path | None,
     *,
-    force_refresh: bool,
+    portfolio_tickers: set[str] | None = None,
+    force_refresh: bool = False,
 ) -> tuple[list[RawEquityRecord], str, list[str]]:
     screener_rows = tapetide_client.screen_by_mcap(cfg.mcap_rank_min, cfg.mcap_rank_max)
     eq_master, asm_map, gsm_map = _load_nse_overlays(
@@ -628,9 +629,15 @@ def _build_records_from_tapetide(
     )
     notes: list[str] = [f"TAPETIDE_PRIMARY: mode={tapetide_client.mode}"]
     records: list[RawEquityRecord] = []
+    seen_tickers: set[str] = set()
 
-    for row in screener_rows:
-        ticker = row.symbol.strip().upper()
+    def _hydrate_ticker(
+        ticker: str,
+        *,
+        row_name: str = "",
+        mcap_cr: float | None = None,
+        mcap_rank: int | None = None,
+    ) -> RawEquityRecord:
         master = eq_master.get(ticker, {})
         meta = None
         try:
@@ -663,26 +670,44 @@ def _build_records_from_tapetide(
         )
         isin = (meta.isin if meta and meta.isin else "") or master.get("isin", "")
         company_name = (
-            (meta.name if meta and meta.name else "") or row.name or master.get("company_name", "")
+            (meta.name if meta and meta.name else "") or row_name or master.get("company_name", "")
         )
+        return RawEquityRecord(
+            ticker=ticker,
+            isin=isin.upper(),
+            company_name=company_name,
+            series=(master.get("series") or "EQ").strip().upper(),
+            sector=sector,
+            industry=industry,
+            basic_industry=industry,
+            mcap_cr=mcap_cr,
+            mcap_rank=mcap_rank,
+            listing_date=listing_dt,
+            median_60d_traded_val_cr=liq_val,
+            trading_days_observed=liq_days,
+            asm_stage=parse_surveillance_stage(asm_map.get(ticker)),
+            gsm_stage=parse_surveillance_stage(gsm_map.get(ticker)),
+        )
+
+    for row in screener_rows:
+        ticker = row.symbol.strip().upper()
+        seen_tickers.add(ticker)
         records.append(
-            RawEquityRecord(
-                ticker=ticker,
-                isin=isin.upper(),
-                company_name=company_name,
-                series=(master.get("series") or "EQ").strip().upper(),
-                sector=sector,
-                industry=industry,
-                basic_industry=industry,
+            _hydrate_ticker(
+                ticker,
+                row_name=row.name,
                 mcap_cr=row.mcap_cr,
                 mcap_rank=row.mcap_rank,
-                listing_date=listing_dt,
-                median_60d_traded_val_cr=liq_val,
-                trading_days_observed=liq_days,
-                asm_stage=parse_surveillance_stage(asm_map.get(ticker)),
-                gsm_stage=parse_surveillance_stage(gsm_map.get(ticker)),
             )
         )
+
+    extra_portfolio = sorted(
+        {t.strip().upper() for t in (portfolio_tickers or set()) if t.strip()} - seen_tickers
+    )
+    fallback_rank = cfg.mcap_rank_max + 1
+    for idx, ticker in enumerate(extra_portfolio):
+        records.append(_hydrate_ticker(ticker, mcap_rank=fallback_rank + idx))
+
     return records, "TAPETIDE_MCAP", notes
 
 
@@ -786,13 +811,16 @@ def build_universe(
         )
     elif source == "tapetide":
         owns_client = tapetide_client is None
-        client = tapetide_client or create_tapetide_client(settings.tapetide)
+        client = tapetide_client or create_tapetide_client(
+            settings.tapetide, force_refresh=force_refresh
+        )
         try:
             records, mcap_basis, provider_notes = _build_records_from_tapetide(
                 client,
                 settings.universe,
                 raw_dir,
                 local_dir,
+                portfolio_tickers=portfolio,
                 force_refresh=force_refresh,
             )
         finally:
@@ -800,7 +828,9 @@ def build_universe(
                 client.close()
     elif source == "hybrid":
         owns_client = tapetide_client is None
-        client = tapetide_client or create_tapetide_client(settings.tapetide)
+        client = tapetide_client or create_tapetide_client(
+            settings.tapetide, force_refresh=force_refresh
+        )
         try:
             try:
                 records, mcap_basis, provider_notes = _build_records_from_tapetide(
@@ -808,6 +838,7 @@ def build_universe(
                     settings.universe,
                     raw_dir,
                     local_dir,
+                    portfolio_tickers=portfolio,
                     force_refresh=force_refresh,
                 )
             except TapetideSubscriptionRequiredError as exc:

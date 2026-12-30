@@ -341,7 +341,7 @@ def _context_role(ctx_ref: str, ctx_roles: dict[str, str]) -> str:
 
 
 def parse_shareholding_xbrl_xml(xml_text: str, ticker: str = "") -> ShareholdingDilutionInfo:
-    root = ET.fromstring(xml_text)
+    root = ET.fromstring(xml_text.lstrip("\ufeff \t\r\n"))
     symbol = ticker.strip().upper()
     quarter_end: date | None = None
     ctx_roles = _classify_shp_contexts(root)
@@ -360,6 +360,7 @@ def parse_shareholding_xbrl_xml(xml_text: str, ticker: str = "") -> Shareholding
     promoter_holding_pct: float | None = None
     promoter_shares = 0.0
     promoter_pledged_shares = 0.0
+    saw_pledged_shares_tag = False
     promoter_pledge_pct: float | None = None
 
     for elem in root.iter():
@@ -424,6 +425,7 @@ def parse_shareholding_xbrl_xml(xml_text: str, ticker: str = "") -> Shareholding
         ):
             promoter_shares = max(promoter_shares, val)
         elif tag in _PLEDGED_SHARES_TAGS and (is_promoter_ctx or "promoter" in tag or not ctx):
+            saw_pledged_shares_tag = True
             promoter_pledged_shares = max(promoter_pledged_shares, val)
         elif tag in _PLEDGE_PCT_TAGS and (
             is_promoter_ctx or is_total_ctx or promoter_pledge_pct is None
@@ -470,8 +472,11 @@ def parse_shareholding_xbrl_xml(xml_text: str, ticker: str = "") -> Shareholding
         ):
             promoter_pledge_pct = promoter_pledge_pct * 100.0
 
-    if promoter_pledge_pct is None and promoter_shares > 0 and promoter_pledged_shares > 0:
-        promoter_pledge_pct = (promoter_pledged_shares / promoter_shares) * 100.0
+    if promoter_pledge_pct is None and promoter_shares > 0:
+        if promoter_pledged_shares > 0:
+            promoter_pledge_pct = (promoter_pledged_shares / promoter_shares) * 100.0
+        elif saw_pledged_shares_tag:
+            promoter_pledge_pct = 0.0
 
     is_zero_promoter = promoter_holding_pct is not None and promoter_holding_pct <= 0.01
 
@@ -678,31 +683,42 @@ def load_corp_actions_for_universe(
         if local_dir is not None:
             ca_file = local_dir / "corp_actions" / f"{ticker}.json"
             if not events and ca_file.exists():
-                payload = json.loads(ca_file.read_text(encoding="utf-8"))
-                events = _extract_event_list(payload)
+                try:
+                    payload = json.loads(ca_file.read_text(encoding="utf-8"))
+                    events = _extract_event_list(payload)
+                except (OSError, ValueError) as exc:
+                    notes.append(f"LOCAL_CORP_ACTIONS_CORRUPT:{ticker}:{exc}")
             ann_file = local_dir / "announcements" / f"{ticker}.json"
             if ann_file.exists():
-                ann_payload = json.loads(ann_file.read_text(encoding="utf-8"))
-                announcements = _extract_event_list(ann_payload)
+                try:
+                    ann_payload = json.loads(ann_file.read_text(encoding="utf-8"))
+                    announcements = _extract_event_list(ann_payload)
+                except (OSError, ValueError) as exc:
+                    notes.append(f"LOCAL_ANNOUNCEMENTS_CORRUPT:{ticker}:{exc}")
             xbrl_file = local_dir / "shareholding_xbrl" / f"{ticker}.xml"
             if xbrl_file.exists():
-                xml_info = parse_shareholding_xbrl_xml(
-                    xbrl_file.read_text(encoding="utf-8"), ticker=ticker
-                )
-                if shp_info is None:
-                    shp_info = xml_info
-                else:
-                    shp_info = shp_info.model_copy(
-                        update={
-                            "basic_shares": xml_info.basic_shares or shp_info.basic_shares,
-                            "pending_dilution_shares": (
-                                xml_info.pending_dilution_shares or shp_info.pending_dilution_shares
-                            ),
-                            "promoter_pledged_shares": (
-                                xml_info.promoter_pledged_shares or shp_info.promoter_pledged_shares
-                            ),
-                        }
+                try:
+                    xml_info = parse_shareholding_xbrl_xml(
+                        xbrl_file.read_text(encoding="utf-8", errors="replace"), ticker=ticker
                     )
+                    if shp_info is None:
+                        shp_info = xml_info
+                    else:
+                        shp_info = shp_info.model_copy(
+                            update={
+                                "basic_shares": xml_info.basic_shares or shp_info.basic_shares,
+                                "pending_dilution_shares": (
+                                    xml_info.pending_dilution_shares
+                                    or shp_info.pending_dilution_shares
+                                ),
+                                "promoter_pledged_shares": (
+                                    xml_info.promoter_pledged_shares
+                                    or shp_info.promoter_pledged_shares
+                                ),
+                            }
+                        )
+                except (OSError, ET.ParseError) as exc:
+                    notes.append(f"LOCAL_SHP_XBRL_CORRUPT:{ticker}:{exc}")
 
         if exchange_client is not None and cache_dir is not None:
             if not events:

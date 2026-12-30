@@ -179,7 +179,7 @@ def build_qualitative_dossiers(
     active_exchange_client = exchange_client
     try:
         if source in {"hybrid", "tapetide"}:
-            tapetide_client = create_tapetide_client(settings.tapetide)
+            tapetide_client = create_tapetide_client(settings.tapetide, force_refresh=force_refresh)
         if active_exchange_client is None and source in {"hybrid", "nse"}:
             owned_exchange_client = ExchangeFilingsClient()
             active_exchange_client = owned_exchange_client

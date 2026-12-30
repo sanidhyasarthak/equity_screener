@@ -16,6 +16,7 @@ import openpyxl
 
 from src.utils import parse_float, parse_surveillance_stage
 
+NSE_HOME_URL = "https://www.nseindia.com"
 EQUITY_MASTER_URL = "https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv"
 NIFTY_TOTAL_MARKET_URL = (
     "https://nsearchives.nseindia.com/content/indices/ind_niftytotalmarket_list.csv"
@@ -36,6 +37,7 @@ DEFAULT_HEADERS = {
     ),
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "Accept-Language": "en-US,en;q=0.9",
+    "Referer": "https://www.nseindia.com/",
     "Connection": "keep-alive",
 }
 
@@ -270,6 +272,7 @@ class NSEClient:
         )
         self._max_retries = max_retries
         self._backoff_seconds = backoff_seconds
+        self._session_warmed = not self._owns_client
 
     def close(self) -> None:
         if self._owns_client:
@@ -281,19 +284,41 @@ class NSEClient:
     def __exit__(self, *_: object) -> None:
         self.close()
 
+    def _ensure_session(self, *, force: bool = False) -> None:
+        if not self._owns_client or (self._session_warmed and not force):
+            return
+        try:
+            self._client.get(NSE_HOME_URL, headers=DEFAULT_HEADERS)
+        except httpx.HTTPError:
+            return
+        self._session_warmed = True
+
     def _request(
         self,
         url: str,
         *,
         headers: dict[str, str] | None = None,
         allow_404: bool = False,
+        warm_session: bool = False,
     ) -> httpx.Response | None:
+        if warm_session:
+            self._ensure_session()
         last_error: Exception | None = None
+        rewarmed = False
         for attempt in range(self._max_retries):
             try:
                 resp = self._client.get(url, headers=headers)
                 if allow_404 and resp.status_code == 404:
                     return None
+                if (
+                    warm_session
+                    and resp.status_code in {401, 403}
+                    and self._owns_client
+                    and not rewarmed
+                ):
+                    rewarmed = True
+                    self._ensure_session(force=True)
+                    continue
                 if resp.status_code in {429, 500, 502, 503, 504}:
                     last_error = NSEClientError(f"HTTP {resp.status_code} for {url}")
                     time.sleep(self._backoff_seconds * (2**attempt))
@@ -311,7 +336,7 @@ class NSEClient:
             **DEFAULT_HEADERS,
             "Accept": "application/json, text/plain, */*",
         }
-        resp = self._request(url, headers=api_headers)
+        resp = self._request(url, headers=api_headers, warm_session=True)
         if resp is None:
             raise NSEClientError(f"Empty response for {url}")
         try:
@@ -396,10 +421,12 @@ class NSEClient:
             dmy = current.strftime("%d%m%y")
             zip_path = pr_dir / f"PR{dmy}.zip"
             if zip_path.exists() and not force_refresh:
-                return parse_pr_mcap_zip(zip_path.read_bytes()), "NSE_FULL_MCAP"
+                raw_bytes = zip_path.read_bytes()
+                if zipfile.is_zipfile(io.BytesIO(raw_bytes)):
+                    return parse_pr_mcap_zip(raw_bytes), "NSE_FULL_MCAP"
             url = PR_ARCHIVE_URL.format(dmy=dmy)
             resp = self._request(url, allow_404=True)
-            if resp is not None:
+            if resp is not None and zipfile.is_zipfile(io.BytesIO(resp.content)):
                 zip_path.write_bytes(resp.content)
                 return parse_pr_mcap_zip(resp.content), "NSE_FULL_MCAP"
             current -= timedelta(days=1)
@@ -437,13 +464,15 @@ class NSEClient:
             day_map: dict[str, float] | None = None
 
             if zip_path.exists():
-                day_map = parse_bhavcopy_zip(zip_path.read_bytes(), required_series=required_series)
+                raw_bytes = zip_path.read_bytes()
+                if zipfile.is_zipfile(io.BytesIO(raw_bytes)):
+                    day_map = parse_bhavcopy_zip(raw_bytes, required_series=required_series)
             elif not missing_marker.exists():
                 url = BHAVCOPY_UDIFF_URL.format(ymd=ymd)
                 resp = self._request(url, allow_404=True)
                 if resp is None:
                     missing_marker.write_text("404\n", encoding="utf-8")
-                else:
+                elif zipfile.is_zipfile(io.BytesIO(resp.content)):
                     zip_path.write_bytes(resp.content)
                     day_map = parse_bhavcopy_zip(resp.content, required_series=required_series)
 

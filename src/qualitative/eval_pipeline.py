@@ -12,6 +12,7 @@ from src.config import PipelineSettings
 from src.db import (
     get_connection,
     load_anonymization_maps,
+    load_llm_evaluations,
     load_qualitative_dossiers,
     save_llm_evaluations,
 )
@@ -132,6 +133,48 @@ def _deanonymize_bear_risks(
     ]
 
 
+def _record_to_multipass(row: dict[str, Any]) -> CompanyMultiPassResult | None:
+    try:
+        p1_raw = row.get("pass1_rubric_json")
+        p2_raw = row.get("pass2_governance_json")
+        p3_raw = row.get("pass3_guidance_json")
+        p4_raw = row.get("pass4_bear_case_json")
+        if not (p1_raw and p2_raw and p3_raw and p4_raw):
+            return None
+        p1 = Pass1MoatOutput.model_validate(
+            json.loads(p1_raw) if isinstance(p1_raw, str) else p1_raw
+        )
+        p2 = Pass2GovernanceOutput.model_validate(
+            json.loads(p2_raw) if isinstance(p2_raw, str) else p2_raw
+        )
+        p3 = Pass3GuidanceOutput.model_validate(
+            json.loads(p3_raw) if isinstance(p3_raw, str) else p3_raw
+        )
+        p4 = Pass4BearCaseOutput.model_validate(
+            json.loads(p4_raw) if isinstance(p4_raw, str) else p4_raw
+        )
+        total = int(row.get("total_claims") or 0)
+        verified = int(row.get("verified_claims") or 0)
+        return CompanyMultiPassResult(
+            quarter_id=str(row["quarter_id"]),
+            ticker=str(row["ticker"]).upper(),
+            anon_id=str(row["anon_id"]),
+            disclosure_tier=str(row.get("disclosure_tier") or "FULL"),
+            model_id=str(row.get("model_id") or ""),
+            pass1_rubric=p1,
+            pass2_governance=p2,
+            pass3_guidance=p3,
+            pass4_bear_case=p4,
+            total_claims=total,
+            verified_claims=verified,
+            rejected_claims=max(0, total - verified),
+            verified_quotes_pct=float(row.get("verified_quotes_pct") or 0.0),
+            pass1_score=float(row.get("pass1_score") or 0.0),
+        )
+    except Exception:
+        return None
+
+
 def run_qualitative_evaluation(
     *,
     quarter_id: str,
@@ -144,6 +187,7 @@ def run_qualitative_evaluation(
     tickers: list[str] | None = None,
     persist: bool = True,
     deanonymize_outputs: bool = True,
+    resume: bool = False,
 ) -> QualitativeEvalResult:
     effective_date = as_of_date or date.today()
     resolved_db = Path(db_path) if db_path is not None else Path(settings.project.db_path)
@@ -155,6 +199,7 @@ def run_qualitative_evaluation(
     try:
         dossier_rows = load_qualitative_dossiers(conn, quarter_id)
         amap_rows = load_anonymization_maps(conn, quarter_id)
+        prior_eval_rows = load_llm_evaluations(conn, quarter_id) if resume else []
     finally:
         conn.close()
 
@@ -168,11 +213,18 @@ def run_qualitative_evaluation(
         wanted = {t.strip().upper() for t in tickers if t.strip()}
         dossier_rows = [r for r in dossier_rows if str(r["ticker"]).upper() in wanted]
 
+    prior_mp_by_ticker: dict[str, CompanyMultiPassResult] = {}
+    for row in prior_eval_rows:
+        parsed_mp = _record_to_multipass(row)
+        if parsed_mp is not None:
+            prior_mp_by_ticker[parsed_mp.ticker] = parsed_mp
+
     amap_by_ticker = _load_amap_lookup(amap_rows)
     active_backend = backend or create_llm_backend(q_cfg, backend_override=backend_override)
 
     evaluated_raw: list[CompanyMultiPassResult] = []
     skipped_records: list[LLMEvaluationRecord] = []
+    error_records: list[LLMEvaluationRecord] = []
     fact_sheets_by_ticker: dict[str, str] = {}
     notes: list[str] = []
 
@@ -199,16 +251,36 @@ def run_qualitative_evaluation(
             )
             continue
 
-        mp_res = run_multipass_evaluation(
-            quarter_id=quarter_id,
-            ticker=ticker,
-            anon_id=anon_id,
-            disclosure_tier=tier,
-            dossier_markdown=str(row.get("dossier_markdown") or ""),
-            backend=active_backend,
-            cfg=q_cfg,
-        )
-        evaluated_raw.append(mp_res)
+        if resume and ticker in prior_mp_by_ticker:
+            evaluated_raw.append(prior_mp_by_ticker[ticker])
+            notes.append(f"RESUMED_FROM_DB:{ticker}")
+            continue
+
+        try:
+            mp_res = run_multipass_evaluation(
+                quarter_id=quarter_id,
+                ticker=ticker,
+                anon_id=anon_id,
+                disclosure_tier=tier,
+                dossier_markdown=str(row.get("dossier_markdown") or ""),
+                backend=active_backend,
+                cfg=q_cfg,
+            )
+            evaluated_raw.append(mp_res)
+        except Exception as exc:
+            notes.append(f"LLM_EVAL_ERROR:{ticker}:{exc}")
+            error_records.append(
+                LLMEvaluationRecord(
+                    quarter_id=quarter_id,
+                    ticker=ticker,
+                    anon_id=anon_id,
+                    disclosure_tier=tier,
+                    passed_pass1=False,
+                    is_finalist=False,
+                    rejection_reason=f"LLM_EVAL_ERROR: {str(exc)[:160]}",
+                    model_id=active_backend.model_id,
+                )
+            )
 
     pruned = prune_pass1_candidates(evaluated_raw, keep_count=q_cfg.pass1_keep_count)
     pass1_survivors = [r for r in pruned if r.passed_pass1]
@@ -268,6 +340,7 @@ def run_qualitative_evaluation(
             )
         )
 
+    final_records.extend(error_records)
     final_records.extend(skipped_records)
     final_records.sort(
         key=lambda r: (

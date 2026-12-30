@@ -548,8 +548,12 @@ _XBRL_TAG_MAP: dict[str, str] = {
 }
 
 
-def parse_auditor_flags_from_xbrl(xml_text: str) -> AuditorFlags:
-    root = ET.fromstring(xml_text)
+def _parse_xml_root(xml_text: str) -> ET.Element:
+    cleaned = xml_text.lstrip("\ufeff \t\r\n")
+    return ET.fromstring(cleaned)
+
+
+def _parse_auditor_flags_from_root(root: ET.Element) -> AuditorFlags:
     qualified = False
     going_concern = False
     notes: list[str] = []
@@ -574,6 +578,10 @@ def parse_auditor_flags_from_xbrl(xml_text: str) -> AuditorFlags:
         going_concern_doubt=going_concern,
         notes="; ".join(dict.fromkeys(notes))[:400],
     )
+
+
+def parse_auditor_flags_from_xbrl(xml_text: str) -> AuditorFlags:
+    return _parse_auditor_flags_from_root(_parse_xml_root(xml_text))
 
 
 def _parse_xbrl_contexts(
@@ -714,11 +722,11 @@ def _resolve_xbrl_bucket(bucket: dict[str, Any]) -> dict[str, Any]:
 def parse_financial_xbrl_periods(
     xml_text: str, ticker: str = ""
 ) -> tuple[list[AnnualFinancialPeriod], list[AnnualFinancialPeriod], str, AuditorFlags]:
-    root = ET.fromstring(xml_text)
+    root = _parse_xml_root(xml_text)
     contexts = _parse_xbrl_contexts(root)
     units = _parse_xbrl_units(root)
     rounding_scale = _resolve_rounding_scale(root)
-    auditor_flags = parse_auditor_flags_from_xbrl(xml_text)
+    auditor_flags = _parse_auditor_flags_from_root(root)
 
     explicit_basis = ""
     fallback_period_end: date | None = None
@@ -1000,11 +1008,14 @@ def load_fundamentals_from_local(local_dir: Path) -> dict[str, CompanyFundamenta
     fund_dir = local_dir / "fundamentals"
     if fund_dir.is_dir():
         for path in sorted(fund_dir.glob("*.json")):
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
-                raw.setdefault("ticker", path.stem.upper())
-                comp = CompanyFundamentals.model_validate(raw)
-                out[comp.ticker.upper()] = comp
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    raw.setdefault("ticker", path.stem.upper())
+                    comp = CompanyFundamentals.model_validate(raw)
+                    out[comp.ticker.upper()] = comp
+            except Exception:
+                continue
 
     screener_dir = local_dir / "screener"
     if screener_dir.is_dir():
@@ -1019,12 +1030,15 @@ def load_fundamentals_from_local(local_dir: Path) -> dict[str, CompanyFundamenta
         for path in sorted(xbrl_dir.glob("*.xml")):
             stem = path.stem.upper()
             ticker = stem.split("_")[0]
-            _merge_xbrl_into_map(
-                out,
-                ticker,
-                path.read_text(encoding="utf-8"),
-                filename_hint=stem,
-            )
+            try:
+                _merge_xbrl_into_map(
+                    out,
+                    ticker,
+                    path.read_text(encoding="utf-8", errors="replace"),
+                    filename_hint=stem,
+                )
+            except ET.ParseError:
+                continue
 
     return out
 
@@ -1159,11 +1173,21 @@ def load_fundamentals_for_universe(
             and not tapetide_stubbed
         ):
             try:
-                consol_payload = tapetide_client.get_financials(
-                    ticker, basis="consolidated", periods=10, as_of=as_of_date
-                )
-                consol_periods = parse_tapetide_financials(consol_payload)
-                ttm_period, quarterly_periods = parse_tapetide_ttm_and_quarters(consol_payload)
+                consol_payload: dict[str, Any] = {}
+                consol_periods: list[AnnualFinancialPeriod] = []
+                ttm_period: AnnualFinancialPeriod | None = None
+                quarterly_periods: list[AnnualFinancialPeriod] = []
+                try:
+                    consol_payload = tapetide_client.get_financials(
+                        ticker, basis="consolidated", periods=10, as_of=as_of_date
+                    )
+                    consol_periods = parse_tapetide_financials(consol_payload)
+                    ttm_period, quarterly_periods = parse_tapetide_ttm_and_quarters(consol_payload)
+                except TapetideSubscriptionRequiredError:
+                    raise
+                except Exception as exc:
+                    notes.append(f"CONSOLIDATED_MISS:{ticker}:{exc}")
+
                 standalone_periods: list[AnnualFinancialPeriod] = []
                 stand_payload: dict[str, Any] = {}
                 try:
@@ -1189,6 +1213,9 @@ def load_fundamentals_for_universe(
                         raise
                     except Exception as exc:
                         notes.append(f"LENDER_METRICS_MISS:{ticker}:{exc}")
+
+                if not consol_periods and not standalone_periods and not lender_periods:
+                    raise ValueError("no financial or lender periods returned by Tapetide")
 
                 cmp_val = _extract_payload_meta_float(
                     consol_payload, ("cmp", "current_price", "price")

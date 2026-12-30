@@ -284,6 +284,34 @@ class MLXLocalLLMBackend:
             "prefill_seconds": elapsed,
         }
 
+    def release_prefix_cache(self, prefix_cache: Any) -> None:
+        if isinstance(prefix_cache, dict):
+            prefix_cache.clear()
+        try:
+            import mlx.core as mx
+
+            if hasattr(mx, "clear_cache"):
+                mx.clear_cache()
+            elif hasattr(mx, "metal") and hasattr(mx.metal, "clear_cache"):
+                mx.metal.clear_cache()
+        except ImportError:
+            pass
+
+    def _format_standalone_prompt(
+        self, tokenizer: Any, prompt: str, system_prompt: str = ""
+    ) -> str:
+        apply_tpl = getattr(tokenizer, "apply_chat_template", None)
+        if not callable(apply_tpl):
+            return f"{system_prompt}\n\n{prompt}".strip() if system_prompt else prompt
+        messages: list[dict[str, str]] = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": prompt})
+        try:
+            return str(apply_tpl(messages, tokenize=False, add_generation_prompt=True))
+        except Exception:
+            return f"{system_prompt}\n\n{prompt}".strip() if system_prompt else prompt
+
     def generate(
         self,
         prompt: str,
@@ -314,7 +342,6 @@ class MLXLocalLLMBackend:
                 pass
 
         cache_reused = False
-        effective_prompt = full_suffix
         if (
             isinstance(prefix_cache, dict)
             and prefix_cache.get("cache") is not None
@@ -322,8 +349,12 @@ class MLXLocalLLMBackend:
         ):
             kwargs["prompt_cache"] = _clone_kv_cache(prefix_cache["cache"])
             cache_reused = True
+            effective_prompt = full_suffix
         elif isinstance(prefix_cache, dict) and prefix_cache.get("prefix_text"):
-            effective_prompt = f"{prefix_cache['prefix_text']}\n\n{full_suffix}"
+            combined = f"{prefix_cache['prefix_text']}\n\n{prompt}"
+            effective_prompt = self._format_standalone_prompt(tokenizer, combined, system_prompt)
+        else:
+            effective_prompt = self._format_standalone_prompt(tokenizer, prompt, system_prompt)
 
         t0 = time.perf_counter()
         raw_out = mlx_lm.generate(model, tokenizer, prompt=effective_prompt, **kwargs)
@@ -1090,46 +1121,50 @@ def run_multipass_evaluation(
 
     prefix_cache = backend.prepare_prefix_cache(dossier_markdown)
     telemetry: list[PassTelemetry] = []
+    try:
+        p1_raw, m1 = generate_structured_output(
+            backend,
+            p1_tmpl,
+            Pass1MoatOutput,
+            prefix_cache=prefix_cache,
+            max_tokens=cfg.mlx_max_tokens,
+            temperature=cfg.mlx_temperature,
+        )
+        telemetry.append(PassTelemetry(pass_name="pass1_moat_biz", **m1))
 
-    p1_raw, m1 = generate_structured_output(
-        backend,
-        p1_tmpl,
-        Pass1MoatOutput,
-        prefix_cache=prefix_cache,
-        max_tokens=cfg.mlx_max_tokens,
-        temperature=cfg.mlx_temperature,
-    )
-    telemetry.append(PassTelemetry(pass_name="pass1_moat_biz", **m1))
+        p2_raw, m2 = generate_structured_output(
+            backend,
+            p2_tmpl,
+            Pass2GovernanceOutput,
+            prefix_cache=prefix_cache,
+            max_tokens=cfg.mlx_max_tokens,
+            temperature=cfg.mlx_temperature,
+        )
+        telemetry.append(PassTelemetry(pass_name="pass2_governance", **m2))
 
-    p2_raw, m2 = generate_structured_output(
-        backend,
-        p2_tmpl,
-        Pass2GovernanceOutput,
-        prefix_cache=prefix_cache,
-        max_tokens=cfg.mlx_max_tokens,
-        temperature=cfg.mlx_temperature,
-    )
-    telemetry.append(PassTelemetry(pass_name="pass2_governance", **m2))
+        p3_raw, m3 = generate_structured_output(
+            backend,
+            p3_tmpl,
+            Pass3GuidanceOutput,
+            prefix_cache=prefix_cache,
+            max_tokens=cfg.mlx_max_tokens,
+            temperature=cfg.mlx_temperature,
+        )
+        telemetry.append(PassTelemetry(pass_name="pass3_guidance_audit", **m3))
 
-    p3_raw, m3 = generate_structured_output(
-        backend,
-        p3_tmpl,
-        Pass3GuidanceOutput,
-        prefix_cache=prefix_cache,
-        max_tokens=cfg.mlx_max_tokens,
-        temperature=cfg.mlx_temperature,
-    )
-    telemetry.append(PassTelemetry(pass_name="pass3_guidance_audit", **m3))
-
-    p4_raw, m4 = generate_structured_output(
-        backend,
-        p4_tmpl,
-        Pass4BearCaseOutput,
-        prefix_cache=prefix_cache,
-        max_tokens=cfg.mlx_max_tokens,
-        temperature=cfg.mlx_temperature,
-    )
-    telemetry.append(PassTelemetry(pass_name="pass4_bear_case", **m4))
+        p4_raw, m4 = generate_structured_output(
+            backend,
+            p4_tmpl,
+            Pass4BearCaseOutput,
+            prefix_cache=prefix_cache,
+            max_tokens=cfg.mlx_max_tokens,
+            temperature=cfg.mlx_temperature,
+        )
+        telemetry.append(PassTelemetry(pass_name="pass4_bear_case", **m4))
+    finally:
+        release_fn = getattr(backend, "release_prefix_cache", None)
+        if callable(release_fn):
+            release_fn(prefix_cache)
 
     v1 = verify_claims(p1_raw.claims, dossier_markdown, fuzzy_threshold=cfg.quote_fuzzy_threshold)
     v2 = verify_claims(p2_raw.claims, dossier_markdown, fuzzy_threshold=cfg.quote_fuzzy_threshold)
