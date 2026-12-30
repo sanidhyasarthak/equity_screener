@@ -11,7 +11,7 @@ if TYPE_CHECKING:
     from src.ingestion.universe_builder import UniverseBuildResult
     from src.portfolio.alerts import CorporateAlert
     from src.portfolio.hysteresis import PortfolioPosition
-    from src.qualitative.eval_pipeline import QualitativeEvalResult
+    from src.qualitative.eval_pipeline import LLMEvaluationRecord, QualitativeEvalResult
     from src.qualitative.pipeline import QualitativePrepResult
     from src.quant.pipeline import QuantBuildResult
 
@@ -21,6 +21,7 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         quarter_id VARCHAR,
         ticker VARCHAR,
         isin VARCHAR,
+        company_name VARCHAR,
         mcap_rank INTEGER,
         sector VARCHAR,
         value_chain_theme VARCHAR,
@@ -101,6 +102,7 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         PRIMARY KEY (quarter_id, ticker)
     )
     """,
+    "ALTER TABLE universe_snapshots ADD COLUMN IF NOT EXISTS company_name VARCHAR",
     "ALTER TABLE pipeline_runs ADD COLUMN IF NOT EXISTS config_hash VARCHAR",
     "ALTER TABLE pipeline_runs ADD COLUMN IF NOT EXISTS frozen_until_quarter VARCHAR",
     "ALTER TABLE quant_metrics ADD COLUMN IF NOT EXISTS data_coverage_flags VARCHAR",
@@ -194,9 +196,11 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         unrealized_gain_cr DOUBLE,
         consecutive_low_rank_quarters INTEGER,
         status VARCHAR,
+        last_evaluated_quarter VARCHAR,
         updated_at TIMESTAMP
     )
     """,
+    "ALTER TABLE portfolio_positions ADD COLUMN IF NOT EXISTS last_evaluated_quarter VARCHAR",
     """
     CREATE TABLE IF NOT EXISTS portfolio_alerts (
         alert_id VARCHAR PRIMARY KEY,
@@ -239,15 +243,16 @@ def save_universe_result(conn: duckdb.DuckDBPyConnection, result: UniverseBuildR
             conn.executemany(
                 """
                 INSERT INTO universe_snapshots (
-                    quarter_id, ticker, isin, mcap_rank, sector,
+                    quarter_id, ticker, isin, company_name, mcap_rank, sector,
                     value_chain_theme, is_bfsi, is_demerger_queue, in_portfolio
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     (
                         r.quarter_id,
                         r.ticker,
                         r.isin,
+                        r.company_name,
                         r.mcap_rank,
                         r.sector,
                         r.value_chain_theme,
@@ -324,10 +329,11 @@ def _fetch_dicts(cursor: duckdb.DuckDBPyConnection) -> list[dict[str, Any]]:
 def load_universe_snapshot(
     conn: duckdb.DuckDBPyConnection, quarter_id: str
 ) -> list[dict[str, Any]]:
+    init_schema(conn)
     cursor = conn.execute(
         """
-        SELECT quarter_id, ticker, isin, mcap_rank, sector,
-               value_chain_theme, is_bfsi, is_demerger_queue, in_portfolio
+        SELECT quarter_id, ticker, isin, COALESCE(company_name, '') AS company_name,
+               mcap_rank, sector, value_chain_theme, is_bfsi, is_demerger_queue, in_portfolio
         FROM universe_snapshots
         WHERE quarter_id = ?
         ORDER BY mcap_rank ASC, ticker ASC
@@ -337,24 +343,8 @@ def load_universe_snapshot(
     return _fetch_dicts(cursor)
 
 
-def load_universe_exclusions(
-    conn: duckdb.DuckDBPyConnection, quarter_id: str
-) -> list[dict[str, Any]]:
-    cursor = conn.execute(
-        """
-        SELECT quarter_id, ticker, isin, mcap_rank, sector, series,
-               listing_date, median_60d_traded_val_cr, trading_days_observed,
-               asm_stage, gsm_stage, exclusion_reasons, routed_to_ipo_watchlist
-        FROM universe_exclusions
-        WHERE quarter_id = ?
-        ORDER BY mcap_rank ASC, ticker ASC
-        """,
-        [quarter_id],
-    )
-    return _fetch_dicts(cursor)
-
-
 def load_ipo_watchlist(conn: duckdb.DuckDBPyConnection, quarter_id: str) -> list[dict[str, Any]]:
+    init_schema(conn)
     cursor = conn.execute(
         """
         SELECT quarter_id, ticker, isin, mcap_rank, sector, series,
@@ -502,6 +492,10 @@ def save_quant_result(conn: duckdb.DuckDBPyConnection, result: QuantBuildResult)
                 ],
             )
 
+            conn.execute(
+                "UPDATE universe_snapshots SET is_demerger_queue = FALSE WHERE quarter_id = ?",
+                [quarter_id],
+            )
             demerger_tickers = [m.ticker for m in result.metrics if m.is_demerger_queue]
             if demerger_tickers:
                 conn.executemany(
@@ -561,6 +555,7 @@ def load_quant_metrics(
     *,
     only_selected: bool = False,
 ) -> list[dict[str, Any]]:
+    init_schema(conn)
     where_clause = "WHERE quarter_id = ?"
     params: list[Any] = [quarter_id]
     if only_selected:
@@ -589,6 +584,8 @@ def load_quant_metrics(
 def save_qualitative_result(
     conn: duckdb.DuckDBPyConnection,
     result: QualitativePrepResult,
+    *,
+    replace_quarter: bool = True,
 ) -> None:
     init_schema(conn)
     quarter_id = result.quarter_id
@@ -597,13 +594,14 @@ def save_qualitative_result(
 
     conn.begin()
     try:
-        conn.execute("DELETE FROM entity_anonymization_maps WHERE quarter_id = ?", [quarter_id])
-        conn.execute("DELETE FROM qualitative_dossiers WHERE quarter_id = ?", [quarter_id])
+        if replace_quarter:
+            conn.execute("DELETE FROM entity_anonymization_maps WHERE quarter_id = ?", [quarter_id])
+            conn.execute("DELETE FROM qualitative_dossiers WHERE quarter_id = ?", [quarter_id])
 
         if result.anonymization_maps:
             conn.executemany(
                 """
-                INSERT INTO entity_anonymization_maps (
+                INSERT OR REPLACE INTO entity_anonymization_maps (
                     quarter_id, ticker, anon_id, company_name,
                     forward_map_json, reverse_map_json
                 ) VALUES (?, ?, ?, ?, ?, ?)
@@ -624,7 +622,7 @@ def save_qualitative_result(
         if result.dossiers:
             conn.executemany(
                 """
-                INSERT INTO qualitative_dossiers (
+                INSERT OR REPLACE INTO qualitative_dossiers (
                     quarter_id, ticker, anon_id, is_bfsi, is_demerger_queue,
                     disclosure_tier, coverage_flags, has_annual_report,
                     concall_count, has_investor_ppt, has_credit_rating,
@@ -773,9 +771,76 @@ def load_company_fundamentals(
     return out
 
 
+_LLM_EVAL_UPSERT_SQL = """
+INSERT OR REPLACE INTO llm_evaluations (
+    quarter_id, ticker, anon_id, disclosure_tier,
+    pass1_rubric_json, pass2_governance_json,
+    pass3_guidance_json, pass4_bear_case_json,
+    pass1_score, passed_pass1, total_claims,
+    verified_claims, verified_quotes_pct,
+    tournament_elo, tournament_wins, tournament_losses,
+    tournament_ties, final_rank, is_finalist,
+    rejection_reason, top_3_bear_risks, bull_summary, model_id
+) VALUES (
+    ?, ?, ?, ?,
+    ?, ?,
+    ?, ?,
+    ?, ?, ?,
+    ?, ?,
+    ?, ?, ?,
+    ?, ?, ?,
+    ?, ?, ?, ?
+)
+"""
+
+
+def _llm_eval_tuple(ev: LLMEvaluationRecord) -> tuple[Any, ...]:
+    return (
+        ev.quarter_id,
+        ev.ticker,
+        ev.anon_id,
+        ev.disclosure_tier,
+        ev.pass1_rubric.model_dump_json() if ev.pass1_rubric else None,
+        ev.pass2_governance.model_dump_json() if ev.pass2_governance else None,
+        ev.pass3_guidance.model_dump_json() if ev.pass3_guidance else None,
+        ev.pass4_bear_case.model_dump_json() if ev.pass4_bear_case else None,
+        ev.pass1_score,
+        ev.passed_pass1,
+        ev.total_claims,
+        ev.verified_claims,
+        ev.verified_quotes_pct,
+        ev.tournament_elo,
+        ev.tournament_wins,
+        ev.tournament_losses,
+        ev.tournament_ties,
+        ev.final_rank,
+        ev.is_finalist,
+        ev.rejection_reason,
+        json.dumps([r.model_dump(mode="json") for r in ev.top_3_bear_risks]),
+        ev.bull_summary,
+        ev.model_id,
+    )
+
+
+def upsert_llm_evaluation(
+    conn: duckdb.DuckDBPyConnection,
+    record: LLMEvaluationRecord,
+) -> None:
+    init_schema(conn)
+    conn.begin()
+    try:
+        conn.execute(_LLM_EVAL_UPSERT_SQL, list(_llm_eval_tuple(record)))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+
 def save_llm_evaluations(
     conn: duckdb.DuckDBPyConnection,
     result: QualitativeEvalResult,
+    *,
+    replace_quarter: bool = True,
 ) -> None:
     init_schema(conn)
     quarter_id = result.quarter_id
@@ -784,58 +849,12 @@ def save_llm_evaluations(
 
     conn.begin()
     try:
-        conn.execute("DELETE FROM llm_evaluations WHERE quarter_id = ?", [quarter_id])
+        if replace_quarter:
+            conn.execute("DELETE FROM llm_evaluations WHERE quarter_id = ?", [quarter_id])
         if result.evaluations:
             conn.executemany(
-                """
-                INSERT INTO llm_evaluations (
-                    quarter_id, ticker, anon_id, disclosure_tier,
-                    pass1_rubric_json, pass2_governance_json,
-                    pass3_guidance_json, pass4_bear_case_json,
-                    pass1_score, passed_pass1, total_claims,
-                    verified_claims, verified_quotes_pct,
-                    tournament_elo, tournament_wins, tournament_losses,
-                    tournament_ties, final_rank, is_finalist,
-                    rejection_reason, top_3_bear_risks, bull_summary, model_id
-                ) VALUES (
-                    ?, ?, ?, ?,
-                    ?, ?,
-                    ?, ?,
-                    ?, ?, ?,
-                    ?, ?,
-                    ?, ?, ?,
-                    ?, ?, ?,
-                    ?, ?, ?, ?
-                )
-                """,
-                [
-                    (
-                        ev.quarter_id,
-                        ev.ticker,
-                        ev.anon_id,
-                        ev.disclosure_tier,
-                        ev.pass1_rubric.model_dump_json() if ev.pass1_rubric else None,
-                        ev.pass2_governance.model_dump_json() if ev.pass2_governance else None,
-                        ev.pass3_guidance.model_dump_json() if ev.pass3_guidance else None,
-                        ev.pass4_bear_case.model_dump_json() if ev.pass4_bear_case else None,
-                        ev.pass1_score,
-                        ev.passed_pass1,
-                        ev.total_claims,
-                        ev.verified_claims,
-                        ev.verified_quotes_pct,
-                        ev.tournament_elo,
-                        ev.tournament_wins,
-                        ev.tournament_losses,
-                        ev.tournament_ties,
-                        ev.final_rank,
-                        ev.is_finalist,
-                        ev.rejection_reason,
-                        json.dumps([r.model_dump(mode="json") for r in ev.top_3_bear_risks]),
-                        ev.bull_summary,
-                        ev.model_id,
-                    )
-                    for ev in result.evaluations
-                ],
+                _LLM_EVAL_UPSERT_SQL,
+                [_llm_eval_tuple(ev) for ev in result.evaluations],
             )
         conn.execute(
             """
@@ -910,8 +929,8 @@ def save_portfolio_positions(
                     ticker, entry_date, entry_price, shares, sector,
                     value_chain_theme, cost_basis_cr, current_value_cr,
                     unrealized_gain_cr, consecutive_low_rank_quarters,
-                    status, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    status, last_evaluated_quarter, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     pos.ticker.strip().upper(),
@@ -925,6 +944,7 @@ def save_portfolio_positions(
                     pos.unrealized_gain_cr,
                     pos.consecutive_low_rank_quarters,
                     pos.status,
+                    pos.last_evaluated_quarter,
                     now,
                 ],
             )
@@ -941,7 +961,8 @@ def load_portfolio_positions(conn: duckdb.DuckDBPyConnection) -> list[dict[str, 
         SELECT ticker, entry_date, entry_price, shares, sector,
                value_chain_theme, cost_basis_cr, current_value_cr,
                unrealized_gain_cr, consecutive_low_rank_quarters,
-               status, updated_at
+               status, COALESCE(last_evaluated_quarter, '') AS last_evaluated_quarter,
+               updated_at
         FROM portfolio_positions
         ORDER BY ticker ASC
         """

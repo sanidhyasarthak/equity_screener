@@ -36,6 +36,8 @@ universe:
     - "general insurance"
     - "insurer"
     - "insurance"
+    - "assurance"
+    - "reinsurance"
     - "financial institution"
     - "consumer finance"
     - "rural finance"
@@ -208,6 +210,8 @@ universe:
       - "general insurance"
       - "insurer"
       - "insurance"
+      - "assurance"
+      - "reinsurance"
     CAPITAL_MARKETS:
       - "exchange"
       - "depository"

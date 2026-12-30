@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import time
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -9,9 +8,10 @@ from urllib.parse import quote, urlsplit, urlunsplit
 
 import httpx
 
+from src.ingestion.nse_client import DEFAULT_HEADERS as _NSE_BASE_HEADERS
+from src.ingestion.nse_client import _BaseNSEHTTPClient
 from src.utils import parse_date
 
-NSE_HOME_URL = "https://www.nseindia.com"
 NSE_ARCHIVES_BASE_URL = "https://nsearchives.nseindia.com"
 NSE_CORP_ACTIONS_API_URL = "https://www.nseindia.com/api/corporates-corporateActions"
 NSE_SHAREHOLDING_API_URL = "https://www.nseindia.com/api/corporate-share-holdings-master"
@@ -20,15 +20,8 @@ NSE_ANNOUNCEMENTS_API_URL = "https://www.nseindia.com/api/corporate-announcement
 NSE_ANNUAL_REPORTS_API_URL = "https://www.nseindia.com/api/annual-reports"
 
 DEFAULT_HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/131.0.0.0 Safari/537.36"
-    ),
+    **_NSE_BASE_HEADERS,
     "Accept": "application/json, text/plain, */*",
-    "Accept-Language": "en-US,en;q=0.9",
-    "Referer": "https://www.nseindia.com/",
-    "Connection": "keep-alive",
 }
 
 
@@ -125,7 +118,10 @@ def _select_xbrl_urls(
     return deduped[: max(0, max_filings)]
 
 
-class ExchangeFilingsClient:
+class ExchangeFilingsClient(_BaseNSEHTTPClient):
+    _error_cls = ExchangeFilingsError
+    _default_headers = DEFAULT_HEADERS
+
     def __init__(
         self,
         timeout: float = 20.0,
@@ -134,84 +130,22 @@ class ExchangeFilingsClient:
         rate_limit_seconds: float | None = None,
         client: httpx.Client | None = None,
     ) -> None:
-        self._owns_client = client is None
-        self._client = client or httpx.Client(
-            timeout=timeout,
-            follow_redirects=True,
-            headers=DEFAULT_HEADERS,
-        )
-        self._max_retries = max_retries
-        self._backoff_seconds = backoff_seconds
-        self._rate_limit_seconds = (
+        effective_rate = (
             (0.4 if client is None else 0.0) if rate_limit_seconds is None else rate_limit_seconds
         )
-        self._last_call_ts = 0.0
-        self._session_warmed = not self._owns_client
-
-    def close(self) -> None:
-        if self._owns_client:
-            self._client.close()
+        super().__init__(
+            timeout=timeout,
+            max_retries=max_retries,
+            backoff_seconds=backoff_seconds,
+            rate_limit_seconds=effective_rate,
+            client=client,
+        )
 
     def __enter__(self) -> ExchangeFilingsClient:
         return self
 
-    def __exit__(self, *_: object) -> None:
-        self.close()
-
-    def _throttle(self) -> None:
-        if self._rate_limit_seconds <= 0:
-            return
-        elapsed = time.monotonic() - self._last_call_ts
-        if elapsed < self._rate_limit_seconds:
-            time.sleep(self._rate_limit_seconds - elapsed)
-        self._last_call_ts = time.monotonic()
-
-    def _ensure_session(self, *, force: bool = False) -> None:
-        if not self._owns_client or (self._session_warmed and not force):
-            return
-        self._throttle()
-        try:
-            self._client.get(NSE_HOME_URL, headers=DEFAULT_HEADERS)
-        except httpx.HTTPError:
-            return
-        self._session_warmed = True
-
-    def _request(
-        self,
-        url: str,
-        *,
-        params: dict[str, Any] | None = None,
-        allow_404: bool = False,
-    ) -> httpx.Response | None:
-        self._ensure_session()
-        last_error: Exception | None = None
-        rewarmed = False
-        for attempt in range(self._max_retries):
-            self._throttle()
-            try:
-                resp = self._client.get(url, params=params, headers=DEFAULT_HEADERS)
-                if allow_404 and resp.status_code == 404:
-                    return None
-                if resp.status_code in {401, 403} and self._owns_client and not rewarmed:
-                    rewarmed = True
-                    self._ensure_session(force=True)
-                    continue
-                if resp.status_code in {429, 500, 502, 503, 504}:
-                    last_error = ExchangeFilingsError(f"HTTP {resp.status_code} for {url}")
-                    time.sleep(self._backoff_seconds * (2**attempt))
-                    continue
-                if resp.status_code >= 400:
-                    raise ExchangeFilingsError(
-                        f"HTTP {resp.status_code} for {url}: {resp.text[:200]}"
-                    )
-                return resp
-            except httpx.HTTPError as exc:
-                last_error = exc
-                time.sleep(self._backoff_seconds * (2**attempt))
-        raise ExchangeFilingsError(f"Failed to fetch {url}: {last_error}")
-
     def _get_json(self, url: str, params: dict[str, Any]) -> Any:
-        resp = self._request(url, params=params)
+        resp = self._request(url, params=params, warm_session=True)
         if resp is None:
             raise ExchangeFilingsError(f"Empty response for {url}")
         try:
@@ -229,7 +163,8 @@ class ExchangeFilingsClient:
         force_refresh: bool = False,
     ) -> list[dict[str, Any]]:
         symbol = ticker.strip().upper()
-        cache_path = cache_dir / "corp_actions" / f"{symbol}.json"
+        window_tag = f"{from_date.strftime('%Y%m%d')}_{to_date.strftime('%Y%m%d')}"
+        cache_path = cache_dir / "corp_actions" / f"{symbol}_{window_tag}.json"
         if cache_path.exists() and not force_refresh:
             payload = json.loads(cache_path.read_text(encoding="utf-8"))
             return _normalize_corp_action_rows(payload)
@@ -281,30 +216,13 @@ class ExchangeFilingsClient:
         normalized_url = _normalize_nse_url(xbrl_url)
         if not normalized_url:
             return None
-        resp = self._request(normalized_url, allow_404=True)
+        resp = self._request(normalized_url, allow_404=True, warm_session=True)
         if resp is None or not resp.text.strip() or _looks_like_html(resp.text):
             return None
         xml_text = resp.text
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         cache_path.write_text(xml_text, encoding="utf-8")
         return xml_text
-
-    def fetch_financial_xbrl(
-        self,
-        ticker: str,
-        cache_dir: Path,
-        *,
-        consolidated: bool = True,
-        force_refresh: bool = False,
-    ) -> str | None:
-        files = self.fetch_financial_xbrl_files(
-            ticker,
-            cache_dir,
-            consolidated=consolidated,
-            max_filings=1,
-            force_refresh=force_refresh,
-        )
-        return files[0] if files else None
 
     def fetch_financial_xbrl_files(
         self,
@@ -352,7 +270,7 @@ class ExchangeFilingsClient:
             normalized_url = _normalize_nse_url(url)
             if not normalized_url:
                 continue
-            resp = self._request(normalized_url, allow_404=True)
+            resp = self._request(normalized_url, allow_404=True, warm_session=True)
             if resp is None or not resp.text.strip() or _looks_like_html(resp.text):
                 continue
             xml_text = resp.text
@@ -371,7 +289,8 @@ class ExchangeFilingsClient:
         force_refresh: bool = False,
     ) -> list[dict[str, Any]]:
         symbol = ticker.strip().upper()
-        cache_path = cache_dir / "announcements" / f"{symbol}.json"
+        window_tag = f"{from_date.strftime('%Y%m%d')}_{to_date.strftime('%Y%m%d')}"
+        cache_path = cache_dir / "announcements" / f"{symbol}_{window_tag}.json"
         if cache_path.exists() and not force_refresh:
             payload = json.loads(cache_path.read_text(encoding="utf-8"))
             return (
@@ -440,7 +359,7 @@ class ExchangeFilingsClient:
         clean_url = _normalize_nse_url(url)
         if not clean_url:
             return None
-        resp = self._request(clean_url, allow_404=True)
+        resp = self._request(clean_url, allow_404=True, warm_session=True)
         if resp is None or not resp.content:
             return None
         if dest_path.suffix.lower() == ".pdf" and _looks_like_html(

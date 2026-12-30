@@ -129,6 +129,26 @@ _QUALIFIED_NEGATION_RE = re.compile(
 _GOING_CONCERN_RE = re.compile(r"going\s+concern", re.IGNORECASE)
 _GOING_CONCERN_NEGATION_RE = re.compile(r"no\s+material\s+uncertainty", re.IGNORECASE)
 _NDU_RE = re.compile(r"(non[-\s]?disposal\s+undertaking|\bndu\b)", re.IGNORECASE)
+_NDU_RELEASE_RE = re.compile(
+    r"(release\s+of|revocation\s+of|termination\s+of|withdrawal\s+of|"
+    r"released|revoked|terminated|no\s+ndu|no\s+non[-\s]?disposal)",
+    re.IGNORECASE,
+)
+_PROMOTER_SUBCATEGORY_TOKENS = (
+    "indian",
+    "foreign",
+    "individual",
+    "huf",
+    "bodycorporate",
+    "bodiescorporate",
+    "government",
+    "financialinstitution",
+    "trust",
+    "nri",
+    "fii",
+    "overseas",
+    "personactinginconcert",
+)
 
 
 class AuditorFlags(BaseModel):
@@ -229,12 +249,7 @@ def parse_auditor_flags_from_announcements(
         if _GOING_CONCERN_RE.search(text) and not _GOING_CONCERN_NEGATION_RE.search(text):
             going_concern = True
             matched_notes.append(text[:120])
-        if _NDU_RE.search(text) and (
-            "pledge" in text.lower()
-            or "encumb" in text.lower()
-            or "ndu" in text.lower()
-            or "disposal" in text.lower()
-        ):
+        if _NDU_RE.search(text) and not _NDU_RELEASE_RE.search(text):
             has_ndu = True
 
     deduped_notes = "; ".join(dict.fromkeys(matched_notes))
@@ -317,7 +332,10 @@ def _classify_shp_contexts(root: ET.Element) -> dict[str, str]:
         elif "nonpromoter" in joined or "public" in joined:
             roles[ctx_id.lower()] = "public"
         elif "promoter" in joined:
-            roles[ctx_id.lower()] = "promoter"
+            if any(tok in joined for tok in _PROMOTER_SUBCATEGORY_TOKENS):
+                roles[ctx_id.lower()] = "promoter_sub"
+            else:
+                roles[ctx_id.lower()] = "promoter"
         elif "shareholdingpattern" in joined or "total" in joined:
             roles[ctx_id.lower()] = "total"
         else:
@@ -334,6 +352,8 @@ def _context_role(ctx_ref: str, ctx_roles: dict[str, str]) -> str:
     if "nonpromoter" in low or "public" in low:
         return "public"
     if "promoter" in low:
+        if any(tok in low for tok in _PROMOTER_SUBCATEGORY_TOKENS):
+            return "promoter_sub"
         return "promoter"
     if any(token in low for token in ("total", "shareholdingpattern", "onei", "maini")):
         return "total"
@@ -357,11 +377,13 @@ def parse_shareholding_xbrl_xml(xml_text: str, ticker: str = "") -> Shareholding
     fallback_explicit_pending = 0.0
     has_total_explicit_pending = False
     esop_shares = 0.0
-    promoter_holding_pct: float | None = None
+    promoter_holding_pct_total: float | None = None
+    promoter_holding_pct_fallback: float | None = None
     promoter_shares = 0.0
     promoter_pledged_shares = 0.0
     saw_pledged_shares_tag = False
-    promoter_pledge_pct: float | None = None
+    promoter_pledge_pct_total: float | None = None
+    promoter_pledge_pct_fallback: float | None = None
 
     for elem in root.iter():
         tag = strip_xml_ns(elem.tag).lower()
@@ -409,17 +431,21 @@ def parse_shareholding_xbrl_xml(xml_text: str, ticker: str = "") -> Shareholding
                 fallback_convertible_shares = max(fallback_convertible_shares, val)
         elif tag in _ESOP_TAGS:
             esop_shares = max(esop_shares, val)
-        elif (
-            tag in _BASIC_TAGS
-            and "promoter" not in tag
-            and "public" not in tag
-            and (is_total_ctx or not basic_shares_candidates)
-        ):
+        elif tag in _BASIC_TAGS and (is_total_ctx or not basic_shares_candidates):
             basic_shares_candidates.append(val)
-        elif tag in _PROMOTER_PCT_TAGS and (
-            is_promoter_ctx or is_total_ctx or promoter_holding_pct is None
-        ):
-            promoter_holding_pct = val
+        elif tag in _PROMOTER_PCT_TAGS:
+            if is_promoter_ctx or is_total_ctx:
+                promoter_holding_pct_total = (
+                    val
+                    if promoter_holding_pct_total is None
+                    else max(promoter_holding_pct_total, val)
+                )
+            elif role == "promoter_sub":
+                promoter_holding_pct_fallback = (
+                    val
+                    if promoter_holding_pct_fallback is None
+                    else max(promoter_holding_pct_fallback, val)
+                )
         elif tag in _PROMOTER_SHARES_TAGS and (
             is_promoter_ctx or is_total_ctx or promoter_shares == 0.0
         ):
@@ -427,10 +453,30 @@ def parse_shareholding_xbrl_xml(xml_text: str, ticker: str = "") -> Shareholding
         elif tag in _PLEDGED_SHARES_TAGS and (is_promoter_ctx or "promoter" in tag or not ctx):
             saw_pledged_shares_tag = True
             promoter_pledged_shares = max(promoter_pledged_shares, val)
-        elif tag in _PLEDGE_PCT_TAGS and (
-            is_promoter_ctx or is_total_ctx or promoter_pledge_pct is None
-        ):
-            promoter_pledge_pct = val
+        elif tag in _PLEDGE_PCT_TAGS:
+            if is_promoter_ctx or is_total_ctx:
+                promoter_pledge_pct_total = (
+                    val
+                    if promoter_pledge_pct_total is None
+                    else max(promoter_pledge_pct_total, val)
+                )
+            elif role == "promoter_sub":
+                promoter_pledge_pct_fallback = (
+                    val
+                    if promoter_pledge_pct_fallback is None
+                    else max(promoter_pledge_pct_fallback, val)
+                )
+
+    promoter_holding_pct = (
+        promoter_holding_pct_total
+        if promoter_holding_pct_total is not None
+        else promoter_holding_pct_fallback
+    )
+    promoter_pledge_pct = (
+        promoter_pledge_pct_total
+        if promoter_pledge_pct_total is not None
+        else promoter_pledge_pct_fallback
+    )
 
     warrant_shares = total_warrant_shares if has_total_warrants else fallback_warrant_shares
     convertible_shares = (
@@ -714,6 +760,16 @@ def load_corp_actions_for_universe(
                                 "promoter_pledged_shares": (
                                     xml_info.promoter_pledged_shares
                                     or shp_info.promoter_pledged_shares
+                                ),
+                                "promoter_holding_pct": (
+                                    shp_info.promoter_holding_pct
+                                    if shp_info.promoter_holding_pct is not None
+                                    else xml_info.promoter_holding_pct
+                                ),
+                                "promoter_pledge_pct": (
+                                    shp_info.promoter_pledge_pct
+                                    if shp_info.promoter_pledge_pct is not None
+                                    else xml_info.promoter_pledge_pct
                                 ),
                             }
                         )

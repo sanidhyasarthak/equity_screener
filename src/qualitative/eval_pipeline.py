@@ -15,6 +15,7 @@ from src.db import (
     load_llm_evaluations,
     load_qualitative_dossiers,
     save_llm_evaluations,
+    upsert_llm_evaluation,
 )
 from src.qualitative.anonymizer import EntityAnonymizationMap, deanonymize_text
 from src.qualitative.llm_runner import (
@@ -267,6 +268,29 @@ def run_qualitative_evaluation(
                 cfg=q_cfg,
             )
             evaluated_raw.append(mp_res)
+            if persist:
+                conn = get_connection(resolved_db)
+                try:
+                    upsert_llm_evaluation(
+                        conn,
+                        LLMEvaluationRecord(
+                            quarter_id=quarter_id,
+                            ticker=mp_res.ticker,
+                            anon_id=mp_res.anon_id,
+                            disclosure_tier=mp_res.disclosure_tier,
+                            pass1_rubric=mp_res.pass1_rubric,
+                            pass2_governance=mp_res.pass2_governance,
+                            pass3_guidance=mp_res.pass3_guidance,
+                            pass4_bear_case=mp_res.pass4_bear_case,
+                            pass1_score=mp_res.pass1_score,
+                            total_claims=mp_res.total_claims,
+                            verified_claims=mp_res.verified_claims,
+                            verified_quotes_pct=mp_res.verified_quotes_pct,
+                            model_id=mp_res.model_id,
+                        ),
+                    )
+                finally:
+                    conn.close()
         except Exception as exc:
             notes.append(f"LLM_EVAL_ERROR:{ticker}:{exc}")
             error_records.append(
@@ -368,7 +392,7 @@ def run_qualitative_evaluation(
     if persist:
         conn = get_connection(resolved_db)
         try:
-            save_llm_evaluations(conn, result)
+            save_llm_evaluations(conn, result, replace_quarter=not bool(tickers))
         finally:
             conn.close()
 

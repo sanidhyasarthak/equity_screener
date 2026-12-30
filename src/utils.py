@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import re
 from datetime import date, datetime
 from typing import Any, Protocol
@@ -37,16 +38,18 @@ def parse_float(value: Any, *, strip_percent: bool = False) -> float | None:
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
-        return float(value)
+        num = float(value)
+        return num if math.isfinite(num) else None
     text = str(value).strip().replace(",", "").replace("₹", "")
     if strip_percent:
         text = text.replace("%", "")
     if not text or text in _NULL_TOKENS:
         return None
     try:
-        return float(text)
+        num = float(text)
     except ValueError:
         return None
+    return num if math.isfinite(num) else None
 
 
 def parse_int(value: Any, default: int = 0) -> int:

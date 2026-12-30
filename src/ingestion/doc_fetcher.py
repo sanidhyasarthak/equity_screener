@@ -76,22 +76,31 @@ class CompanyDocumentBundle(BaseModel):
     notes: list[str] = Field(default_factory=list)
 
 
+_NON_TRANSCRIPT_NOTICE_TOKENS = (
+    "intimation of",
+    "schedule of",
+    "invitation",
+    "call invite",
+    "conference call invite",
+    "earnings call invite",
+    "audio recording",
+    "video recording",
+    "audio link",
+    "link of audio",
+    "link to audio",
+    "webcast link",
+    "analyst/investor meet",
+    "analysts/investors meet",
+    "investors meet",
+    "investor meet",
+)
+
+
 def classify_document_type(label: str) -> DocType | None:
     text = (label or "").strip().lower().replace("_", " ").replace("-", " ")
     if not text:
         return None
-    if any(
-        tok in text
-        for tok in (
-            "transcript",
-            "concall",
-            "con call",
-            "conference call",
-            "earnings call",
-            "analyst call",
-            "audio transcript",
-        )
-    ):
+    if "transcript" in text:
         return "concall"
     if any(
         tok in text
@@ -99,6 +108,8 @@ def classify_document_type(label: str) -> DocType | None:
             "investor presentation",
             "investor ppt",
             "earnings presentation",
+            "earnings call presentation",
+            "conference call presentation",
             "quarterly presentation",
             "corporate presentation",
             "results presentation",
@@ -108,6 +119,19 @@ def classify_document_type(label: str) -> DocType | None:
         )
     ):
         return "investor_ppt"
+    if any(tok in text for tok in _NON_TRANSCRIPT_NOTICE_TOKENS):
+        return None
+    if any(
+        tok in text
+        for tok in (
+            "concall",
+            "con call",
+            "conference call",
+            "earnings call",
+            "analyst call",
+        )
+    ):
+        return "concall"
     if any(
         tok in text
         for tok in (
@@ -529,8 +553,10 @@ def _fetch_from_nse(
         from_yr = str(row.get("fromYr") or row.get("fromYear") or "").strip()
         label_hint = f"Annual Report {from_yr}-{to_yr}" if (from_yr or to_yr) else "Annual Report"
         doc_date = parse_date(row.get("broadcast_dttm") or row.get("attchmntDate"))
-        if doc_date is None and to_yr.isdigit():
-            doc_date = date(int(to_yr), 3, 31)
+        if doc_date is None and to_yr.isdigit() and len(to_yr) in {2, 4}:
+            yr_num = int(to_yr) + (2000 if len(to_yr) == 2 else 0)
+            if 1900 <= yr_num <= 2100:
+                doc_date = date(yr_num, 3, 31)
         period_label = infer_period_label(label_hint, "annual_report", doc_date)
         suffix = Path(url.split("?")[0]).suffix.lower() or ".pdf"
         safe_name = _SAFE_FILE_RE.sub("_", f"ar_{period_label}_{idx + 1}") + suffix

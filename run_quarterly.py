@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 from datetime import date
 from pathlib import Path
 
@@ -62,7 +63,8 @@ console = Console()
 
 def _load_portfolio_file(path: Path) -> set[str]:
     tickers: set[str] = set()
-    if path.suffix.lower() == ".csv":
+    suffix = path.suffix.lower()
+    if suffix == ".csv":
         with path.open(encoding="utf-8-sig", newline="") as fh:
             reader = csv.DictReader(fh)
             for row in reader:
@@ -70,6 +72,17 @@ def _load_portfolio_file(path: Path) -> set[str]:
                 ticker = norm.get("ticker") or norm.get("symbol") or ""
                 if ticker:
                     tickers.add(ticker.upper())
+    elif suffix == ".json":
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        items = payload if isinstance(payload, list) else payload.get("positions", [])
+        if isinstance(items, list):
+            for item in items:
+                if isinstance(item, str) and item.strip():
+                    tickers.add(item.strip().upper())
+                elif isinstance(item, dict):
+                    ticker = str(item.get("ticker") or item.get("symbol") or "").strip()
+                    if ticker:
+                        tickers.add(ticker.upper())
     else:
         for line in path.read_text(encoding="utf-8").splitlines():
             cleaned = line.strip().upper()

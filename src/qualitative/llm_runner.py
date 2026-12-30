@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import inspect
 import json
 import re
 import time
@@ -210,6 +211,30 @@ def extract_json_object(raw_text: str) -> dict[str, Any]:
     raise ValueError(f"Failed to parse JSON object from LLM output: {text[:200]}")
 
 
+_CHAT_PROMPT_SENTINEL = "<<__PASS_PROMPT_SLOT__>>"
+
+
+def _clone_cache_value(val: Any) -> Any:
+    if val is None:
+        return None
+    if isinstance(val, list):
+        return [_clone_cache_value(item) for item in val]
+    if isinstance(val, tuple):
+        return tuple(_clone_cache_value(item) for item in val)
+    try:
+        import mlx.core as mx
+
+        mx_array_type = getattr(mx, "array", None)
+        if isinstance(mx_array_type, type) and isinstance(val, mx_array_type):
+            return mx.array(val)
+    except ImportError:
+        pass
+    try:
+        return copy.deepcopy(val)
+    except Exception:
+        return val
+
+
 def _clone_kv_cache(cache: Any) -> Any:
     if cache is None:
         return None
@@ -217,12 +242,29 @@ def _clone_kv_cache(cache: Any) -> Any:
     for layer in cache:
         layer_copy = copy.copy(layer)
         if hasattr(layer, "state"):
-            layer_copy.state = copy.deepcopy(layer.state)
+            layer_copy.state = _clone_cache_value(layer.state)
         elif hasattr(layer, "keys") and hasattr(layer, "values"):
-            layer_copy.keys = layer.keys
-            layer_copy.values = layer.values
+            layer_copy.keys = _clone_cache_value(layer.keys)
+            layer_copy.values = _clone_cache_value(layer.values)
         cloned.append(layer_copy)
     return cloned
+
+
+def _encode_tokens(tokenizer: Any, text: str, *, add_special_tokens: bool) -> list[int]:
+    try:
+        params = inspect.signature(tokenizer.encode).parameters
+    except (TypeError, ValueError):
+        params = {}
+    if "add_special_tokens" in params:
+        return list(tokenizer.encode(text, add_special_tokens=add_special_tokens))
+    return list(tokenizer.encode(text))
+
+
+def _supports_no_special_tokens(tokenizer: Any) -> bool:
+    try:
+        return "add_special_tokens" in inspect.signature(tokenizer.encode).parameters
+    except (TypeError, ValueError):
+        return False
 
 
 class MLXLocalLLMBackend:
@@ -253,21 +295,46 @@ class MLXLocalLLMBackend:
         self._model, self._tokenizer = loaded[0], loaded[1]
         return self._model, self._tokenizer
 
+    def _build_chat_prefix_and_tail(
+        self,
+        tokenizer: Any,
+        prefix_text: str,
+        system_prompt: str = "",
+    ) -> tuple[str, str, bool]:
+        apply_tpl = getattr(tokenizer, "apply_chat_template", None)
+        if not callable(apply_tpl):
+            return prefix_text, "", False
+        messages: list[dict[str, str]] = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": f"{prefix_text}\n\n{_CHAT_PROMPT_SENTINEL}"})
+        try:
+            rendered = str(apply_tpl(messages, tokenize=False, add_generation_prompt=True))
+        except Exception:
+            return prefix_text, "", False
+        if _CHAT_PROMPT_SENTINEL not in rendered:
+            return prefix_text, "", False
+        chat_prefix, chat_tail = rendered.split(_CHAT_PROMPT_SENTINEL, 1)
+        return chat_prefix, chat_tail, True
+
     def prepare_prefix_cache(self, prefix_text: str) -> dict[str, Any]:
         model, tokenizer = self._ensure_loaded()
+        chat_prefix, chat_tail, uses_chat = self._build_chat_prefix_and_tail(tokenizer, prefix_text)
+        prompt_ids = _encode_tokens(tokenizer, chat_prefix, add_special_tokens=not uses_chat)
         try:
             import mlx.core as mx
             from mlx_lm.models.cache import make_prompt_cache
         except ImportError:
             return {
                 "prefix_text": prefix_text,
+                "chat_tail": chat_tail,
+                "uses_chat_template": uses_chat,
                 "cache": None,
-                "prompt_tokens": len(tokenizer.encode(prefix_text)),
+                "prompt_tokens": len(prompt_ids),
                 "prefill_seconds": 0.0,
             }
 
         t0 = time.perf_counter()
-        prompt_ids = tokenizer.encode(prefix_text)
         cache = make_prompt_cache(model)
         tokens_arr = mx.array([prompt_ids])
         total = tokens_arr.shape[1]
@@ -279,6 +346,8 @@ class MLXLocalLLMBackend:
         elapsed = time.perf_counter() - t0
         return {
             "prefix_text": prefix_text,
+            "chat_tail": chat_tail,
+            "uses_chat_template": uses_chat,
             "cache": cache,
             "prompt_tokens": len(prompt_ids),
             "prefill_seconds": elapsed,
@@ -321,8 +390,6 @@ class MLXLocalLLMBackend:
         max_tokens: int = 2048,
         temperature: float = 0.0,
     ) -> tuple[str, dict[str, Any]]:
-        import inspect
-
         import mlx_lm
 
         model, tokenizer = self._ensure_loaded()
@@ -342,6 +409,7 @@ class MLXLocalLLMBackend:
                 pass
 
         cache_reused = False
+        prompt_arg: str | list[int]
         if (
             isinstance(prefix_cache, dict)
             and prefix_cache.get("cache") is not None
@@ -349,17 +417,32 @@ class MLXLocalLLMBackend:
         ):
             kwargs["prompt_cache"] = _clone_kv_cache(prefix_cache["cache"])
             cache_reused = True
-            effective_prompt = full_suffix
+            chat_tail = str(prefix_cache.get("chat_tail") or "")
+            effective_prompt = (
+                f"{full_suffix}{chat_tail}"
+                if prefix_cache.get("uses_chat_template")
+                else full_suffix
+            )
+            if _supports_no_special_tokens(tokenizer):
+                suffix_ids = _encode_tokens(tokenizer, effective_prompt, add_special_tokens=False)
+                prompt_arg = suffix_ids
+                prompt_tokens = len(suffix_ids)
+            else:
+                prompt_arg = effective_prompt
+                prompt_tokens = len(tokenizer.encode(effective_prompt))
         elif isinstance(prefix_cache, dict) and prefix_cache.get("prefix_text"):
             combined = f"{prefix_cache['prefix_text']}\n\n{prompt}"
             effective_prompt = self._format_standalone_prompt(tokenizer, combined, system_prompt)
+            prompt_arg = effective_prompt
+            prompt_tokens = len(tokenizer.encode(effective_prompt))
         else:
             effective_prompt = self._format_standalone_prompt(tokenizer, prompt, system_prompt)
+            prompt_arg = effective_prompt
+            prompt_tokens = len(tokenizer.encode(effective_prompt))
 
         t0 = time.perf_counter()
-        raw_out = mlx_lm.generate(model, tokenizer, prompt=effective_prompt, **kwargs)
+        raw_out = mlx_lm.generate(model, tokenizer, prompt=prompt_arg, **kwargs)
         elapsed = time.perf_counter() - t0
-        prompt_tokens = len(tokenizer.encode(effective_prompt))
         gen_tokens = len(tokenizer.encode(raw_out))
         return str(raw_out), {
             "elapsed_seconds": elapsed,
@@ -1291,31 +1374,39 @@ def benchmark_mlx_kv_cache(
 
     t0 = time.perf_counter()
     cache = active_backend.prepare_prefix_cache(synthetic_dossier)
-    prefill_elapsed = float(
-        cache.get("prefill_seconds", time.perf_counter() - t0)
-        if isinstance(cache, dict)
-        else (time.perf_counter() - t0)
-    )
-    prompt_tokens = int(
-        cache.get("prompt_tokens", target_tokens) if isinstance(cache, dict) else target_tokens
-    )
-    prefill_tps = round(prompt_tokens / max(prefill_elapsed, 1e-6), 2)
-
-    prompts = (
-        ("pass1_moat_biz", load_prompt_template(cfg.prompts_dir, "pass1_moat_biz.txt")),
-        ("pass2_governance", load_prompt_template(cfg.prompts_dir, "pass2_governance.txt")),
-        ("pass3_guidance_audit", load_prompt_template(cfg.prompts_dir, "pass3_guidance_audit.txt")),
-        ("pass4_bear_case", load_prompt_template(cfg.prompts_dir, "pass4_bear_case.txt")),
-    )
-    timings: list[PassTelemetry] = []
-    for name, prompt in prompts:
-        _, meta = active_backend.generate(
-            prompt,
-            prefix_cache=cache,
-            max_tokens=min(512, cfg.mlx_max_tokens),
-            temperature=0.0,
+    try:
+        prefill_elapsed = float(
+            cache.get("prefill_seconds", time.perf_counter() - t0)
+            if isinstance(cache, dict)
+            else (time.perf_counter() - t0)
         )
-        timings.append(PassTelemetry(pass_name=name, **meta))
+        prompt_tokens = int(
+            cache.get("prompt_tokens", target_tokens) if isinstance(cache, dict) else target_tokens
+        )
+        prefill_tps = round(prompt_tokens / max(prefill_elapsed, 1e-6), 2)
+
+        prompts = (
+            ("pass1_moat_biz", load_prompt_template(cfg.prompts_dir, "pass1_moat_biz.txt")),
+            ("pass2_governance", load_prompt_template(cfg.prompts_dir, "pass2_governance.txt")),
+            (
+                "pass3_guidance_audit",
+                load_prompt_template(cfg.prompts_dir, "pass3_guidance_audit.txt"),
+            ),
+            ("pass4_bear_case", load_prompt_template(cfg.prompts_dir, "pass4_bear_case.txt")),
+        )
+        timings: list[PassTelemetry] = []
+        for name, prompt in prompts:
+            _, meta = active_backend.generate(
+                prompt,
+                prefix_cache=cache,
+                max_tokens=min(512, cfg.mlx_max_tokens),
+                temperature=0.0,
+            )
+            timings.append(PassTelemetry(pass_name=name, **meta))
+    finally:
+        release_fn = getattr(active_backend, "release_prefix_cache", None)
+        if callable(release_fn):
+            release_fn(cache)
 
     peak_mem_gb: float | None = None
     try:

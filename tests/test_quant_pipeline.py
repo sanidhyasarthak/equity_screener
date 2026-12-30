@@ -15,7 +15,7 @@ from src.ingestion.fundamentals import (
     AnnualFinancialPeriod,
     CompanyFundamentals,
     LenderPeriodMetrics,
-    parse_financial_xbrl_xml,
+    parse_financial_xbrl_periods,
     parse_tapetide_financials,
     parse_tapetide_lender_metrics,
 )
@@ -330,7 +330,9 @@ def test_financial_xbrl_xml_parser() -> None:
         <in-bse-fin:DilutedEarningsPerShare>28.4</in-bse-fin:DilutedEarningsPerShare>
     </xbrli:xbrl>
     """
-    period = parse_financial_xbrl_xml(xml_text, ticker="XBRLCO")
+    annual, _, _, _ = parse_financial_xbrl_periods(xml_text, ticker="XBRLCO")
+    assert len(annual) == 1
+    period = annual[-1]
     assert period.period_end == date(2026, 3, 31)
     assert period.revenue == 2500.0
     assert period.pat == 320.0

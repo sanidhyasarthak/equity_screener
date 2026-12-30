@@ -20,6 +20,7 @@ from src.db import (
 from src.ingestion.doc_fetcher import fetch_documents_for_universe
 from src.ingestion.exchange_filings import ExchangeFilingsClient
 from src.ingestion.fundamentals import CompanyFundamentals, load_fundamentals_for_universe
+from src.ingestion.nse_client import parse_equity_master_csv
 from src.ingestion.tapetide_client import create_tapetide_client
 from src.qualitative.anonymizer import (
     EntityAnonymizationMap,
@@ -157,14 +158,20 @@ def build_qualitative_dossiers(
             "Run --stage quant first."
         )
 
+    full_rows = _select_target_rows(
+        quant_rows,
+        include_demerger_queue=q_cfg.include_demerger_queue,
+        tickers=None,
+    )
     target_rows = _select_target_rows(
         quant_rows,
         include_demerger_queue=q_cfg.include_demerger_queue,
         tickers=tickers,
     )
     target_tickers = [str(r["ticker"]).upper() for r in target_rows]
+    id_pool = sorted({str(r["ticker"]).upper() for r in full_rows} | set(target_tickers))
     universe_by_ticker = {str(r["ticker"]).upper(): r for r in universe_rows}
-    anon_ids = assign_anonymous_ids(quarter_id, target_tickers)
+    anon_ids = assign_anonymous_ids(quarter_id, id_pool)
 
     notes: list[str] = []
     fund_map: dict[str, CompanyFundamentals] = dict(fundamentals_by_ticker or {})
@@ -232,6 +239,17 @@ def build_qualitative_dossiers(
     dossiers: list[QualitativeDossierRecord] = []
     amaps: list[EntityAnonymizationMap] = []
 
+    equity_master_names: dict[str, str] = {}
+    eq_master_path = cache_dir / "universe" / "EQUITY_L.csv"
+    if eq_master_path.exists():
+        try:
+            eq_rows = parse_equity_master_csv(eq_master_path.read_text(encoding="utf-8-sig"))
+            equity_master_names = {
+                sym: info.get("company_name", "") for sym, info in eq_rows.items()
+            }
+        except OSError:
+            equity_master_names = {}
+
     for row in target_rows:
         symbol = str(row["ticker"]).upper()
         anon_id = anon_ids[symbol]
@@ -260,9 +278,14 @@ def build_qualitative_dossiers(
             token_budget_max=q_cfg.token_budget_max,
         )
 
+        resolved_name = (
+            bundle.company_name
+            or str(u_row.get("company_name") or "").strip()
+            or equity_master_names.get(symbol, "")
+        )
         spec = EntitySpec(
             ticker=symbol,
-            company_name=bundle.company_name,
+            company_name=resolved_name,
             isin=bundle.isin or str(u_row.get("isin") or ""),
             promoters=bundle.promoters,
             brands=bundle.brands,
@@ -358,7 +381,7 @@ def build_qualitative_dossiers(
     if persist:
         conn = get_connection(resolved_db)
         try:
-            save_qualitative_result(conn, result)
+            save_qualitative_result(conn, result, replace_quarter=not bool(tickers))
         finally:
             conn.close()
 

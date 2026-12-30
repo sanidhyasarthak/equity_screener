@@ -29,8 +29,6 @@ from src.ingestion.tapetide_client import (
 )
 from src.utils import parse_date, parse_float, parse_surveillance_stage
 
-parse_nse_date = parse_date
-
 
 class RawEquityRecord(BaseModel):
     ticker: str
@@ -54,6 +52,7 @@ class UniverseSnapshotRow(BaseModel):
     quarter_id: str
     ticker: str
     isin: str
+    company_name: str = ""
     mcap_rank: int
     sector: str
     value_chain_theme: str
@@ -255,6 +254,7 @@ def apply_universe_gates(
                     quarter_id=quarter_id,
                     ticker=ticker,
                     isin=rec.isin.strip().upper(),
+                    company_name=rec.company_name.strip(),
                     mcap_rank=rank,
                     sector=sector_label,
                     value_chain_theme=theme,
@@ -314,6 +314,7 @@ def apply_universe_gates(
                     quarter_id=quarter_id,
                     ticker=ticker,
                     isin=rec.isin.strip().upper(),
+                    company_name=rec.company_name.strip(),
                     mcap_rank=rank,
                     sector=sector_label,
                     value_chain_theme=theme,
@@ -350,7 +351,7 @@ def _load_universe_input_csv(path: Path) -> list[RawEquityRecord]:
                     basic_industry=row.get("basic_industry", ""),
                     mcap_cr=parse_float(row.get("mcap_cr")),
                     mcap_rank=int(rank_raw) if rank_raw is not None else None,
-                    listing_date=parse_nse_date(row.get("listing_date")),
+                    listing_date=parse_date(row.get("listing_date")),
                     median_60d_traded_val_cr=parse_float(row.get("median_60d_traded_val_cr")),
                     trading_days_observed=int(days_raw) if days_raw is not None else 0,
                     asm_stage=parse_surveillance_stage(row.get("asm_stage")),
@@ -451,7 +452,7 @@ def _merge_raw_records(
             RawEquityRecord(
                 ticker=ticker,
                 isin=isin or master.get("isin") or nifty.get("isin") or "",
-                company_name=str(row.get("company_name") or master.get("company_name") or ""),
+                company_name=str(master.get("company_name") or row.get("company_name") or ""),
                 series=(master.get("series") or row.get("series") or nifty.get("series") or "EQ")
                 .strip()
                 .upper(),
@@ -459,7 +460,7 @@ def _merge_raw_records(
                 industry=industry,
                 mcap_cr=parse_float(row.get("mcap_cr")),
                 mcap_rank=row.get("mcap_rank"),
-                listing_date=parse_nse_date(master.get("listing_date")),
+                listing_date=parse_date(master.get("listing_date")),
                 median_60d_traded_val_cr=liq_val,
                 trading_days_observed=liq_days,
                 asm_stage=parse_surveillance_stage(asm_map.get(ticker)),
@@ -525,6 +526,7 @@ def export_universe_csvs(
         "quarter_id",
         "ticker",
         "isin",
+        "company_name",
         "mcap_rank",
         "sector",
         "value_chain_theme",
@@ -665,7 +667,7 @@ def _build_records_from_tapetide(
 
         sector = (meta.macro_sector or meta.sector) if meta else ""
         industry = meta.industry if meta else ""
-        listing_dt = (meta.listing_date if meta and meta.listing_date else None) or parse_nse_date(
+        listing_dt = (meta.listing_date if meta and meta.listing_date else None) or parse_date(
             master.get("listing_date")
         )
         isin = (meta.isin if meta and meta.isin else "") or master.get("isin", "")
