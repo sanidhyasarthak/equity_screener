@@ -1,30 +1,34 @@
 # equity_screener
 
-NSE mid/smallcap equity screener covering universe construction (Phase 1), quantitative screening with forensic disqualifiers (Phase 2), and qualitative document extraction with entity anonymization (Phase 3).
+NSE mid/smallcap equity screener covering universe construction (Phase 1), quantitative screening with forensic disqualifiers (Phase 2), qualitative document extraction & anonymization (Phase 3), local MLX LLM rubric & Swiss pairwise tournament (Phase 4), and Kill-Switch tear-sheets, hysteresis tax-gate & inter-quarter alerts (Phase 5).
 
 ## Pipeline Status
 
 | Phase | Scope | Status | Details |
 | --- | --- | --- | --- |
 | Phase 1 | Universe Builder | Complete | Market-cap band `#150–#500`, liquidity/surveillance/IPO gates, BFSI split, DuckDB persistence, CSV export, and snapshot diffs |
-| Phase 2 | Quantitative Engine | Code Complete (Live Validation Pending) | Full quant engine, REST/exchange/Screener adapters, hardened XBRL & auditor-flag parsers, demerger TTM side-queue, sub-sector PCR, freeze hash, and raw-filing graveyard gate implemented ([PHASE2_STATUS.md](PHASE2_STATUS.md)) |
-| Phase 3 | Document Extraction & Anonymization | Code Complete (Live Validation Pending) | Document fetcher (`local`/`tapetide`/`nse`/`hybrid`), boilerplate-stripping extractor (`25k–50k` token budgets with `[DOC: ...]` stamps), deterministic entity anonymizer with leakage audit, read-only Verified Fact JSON, DuckDB persistence, CLI `--stage dossiers`, and 10-ticker milestone gate |
+| Phase 2 | Quantitative Engine | Code Complete (Live Validation Pending) | Full quant engine, REST/exchange/Screener adapters, hardened XBRL & auditor-flag parsers, demerger TTM side-queue, sub-sector PCR, freeze hash, persisted multi-year fundamentals, and raw-filing graveyard gate |
+| Phase 3 | Document Extraction & Anonymization | Code Complete (Live Validation Pending) | Document fetcher (`local`/`tapetide`/`nse`/`hybrid`), boilerplate-stripping extractor (`PyMuPDF`/`Docling`, `25k–50k` token budgets with `[DOC: ...]` stamps), deterministic entity anonymizer with leakage audit, 10Y + 7Y margin-crowding Verified Fact JSON, DuckDB persistence, and 10-ticker milestone gate |
+| Phase 4 | Local MLX LLM & Swiss Tournament | Code Complete (M5 Max MLX Benchmark Ready) | 5 prompt templates (`config/prompts/`), 4-pass KV-prefix-cached `mlx-lm` runner (`MLXLocalLLMBackend` + offline `HeuristicDryRunBackend`), deterministic quote verifier (`>= 0.90` fuzzy threshold), Pass 1 rubric pruning (`50 -> 20`), A/B-swapped Swiss pairwise tournament (`20 -> 10–12`), DuckDB `llm_evaluations`, and blinded 5-graveyard vs 5-compounder milestone gate |
+| Phase 5 | Reporting, Hysteresis & Alerts | Complete (End-to-End Dry Run Verified) | Kill-Switch Tear-Sheets (Bear Case First, Markdown + HTML, 10-year 2018–2020 & FY21 stress view), 1-page Near-Miss Audit (`#13–#20` + Top 5 Quant Rejects), asymmetric hysteresis + sector/value-chain caps + Indian STCG/LTCG tax-gate, 6-trigger inter-quarter corporate alert monitor, and full `--stage all` CLI orchestrator |
 
 ## Repository Layout
 
 | Path | Purpose |
 | --- | --- |
-| `run_quarterly.py` | CLI entrypoint for `--stage universe`, `quant`, `dossiers`, or `all` |
-| `config/settings.yaml` | Pipeline, Tapetide, universe, quant, and qualitative parameters |
+| `run_quarterly.py` | Master CLI orchestrator for `--stage universe`, `quant`, `dossiers`, `llm`, `report`, `alerts`, `benchmark`, or `all` |
+| `config/settings.yaml` | Pipeline, Tapetide, universe, frozen quant, qualitative, and portfolio/tax-gate parameters |
 | `config/graveyard_tickers.json` | Catalog of 18 historical NSE blowup tickers for forensic regression gating |
+| `config/prompts/` | Prompt templates (`pass1_moat_biz.txt`, `pass2_governance.txt`, `pass3_guidance_audit.txt`, `pass4_bear_case.txt`, `pairwise_compare.txt`) |
 | `src/config.py` | Pydantic configuration schema, YAML loader, quant config hash, and quarter-ID comparator |
-| `src/db.py` | DuckDB schema management (with `ALTER TABLE` migrations), persistence, snapshot queries, freeze-run lookups, diffs, and qualitative dossier storage |
+| `src/db.py` | DuckDB schema management (`universe_snapshots`, `quant_metrics`, `company_fundamentals`, `entity_anonymization_maps`, `qualitative_dossiers`, `llm_evaluations`, `portfolio_positions`, `portfolio_alerts`) |
 | `src/utils.py` | Shared parsing, XML namespace stripping, surveillance-stage parsing, and period-sorting helpers |
-| `src/ingestion/` | NSE archive client, Tapetide client (`stub`/`mcp`/`rest`), NSE exchange filings fetcher (including annual reports & document downloads), document fetcher, Screener.in CSV/XLSX adapter, universe builder, fundamentals, and corporate-action/XBRL parsers |
+| `src/ingestion/` | NSE archive client, Tapetide client (`stub`/`mcp`/`rest`), NSE exchange filings fetcher, document fetcher, Screener.in adapter, universe builder, fundamentals, and corporate-action/XBRL parsers |
 | `src/quant/` | Accounting guards, forensic disqualifiers, composite ranker & demerger TTM side-queue, granular sector feeder caps, and quant pipeline |
-| `src/qualitative/` | Boilerplate-stripping document extractor, entity anonymizer & leakage auditor, read-only Verified Fact JSON builder, and Phase 3 dossier pipeline |
-| `tests/` | Unit tests, raw-filing fixtures (`tests/fixtures/raw_filings/`), graveyard validation gate, and 350-stock dry-run scale test |
-| `PHASE2_STATUS.md` | Detailed Phase 2 status, verification snapshot, and remaining live-environment checklist |
+| `src/qualitative/` | Boilerplate-stripping document extractor, entity anonymizer, Verified Fact JSON builder, multi-pass KV-cached MLX LLM runner, quote verifier, Swiss pairwise tournament, and Stage 3 pipelines |
+| `src/portfolio/` | Asymmetric hysteresis & Indian STCG/LTCG tax-gate (`hysteresis.py`), plus 6-trigger inter-quarter corporate announcement alert monitor (`alerts.py`) |
+| `src/reporting/` | Stage 4 Kill-Switch Tear-Sheet (Markdown + HTML), 10-year stress view, and 10-minute Near-Miss Audit generator (`tearsheet_gen.py`) |
+| `tests/` | Unit tests, raw-filing fixtures, graveyard validation gate, Phase 3 10-ticker gate, Phase 4 blinded separation gate, Stage 4 reporting, hysteresis/tax-gate, alert monitor, and full `--stage all` CLI dry-run tests |
 | `biases_and_pitfalls.txt` | Concise checklist of screening biases and operational safeguards |
 
 ## Phase 1: Universe Builder
@@ -47,8 +51,6 @@ Builds the quarterly NSE market-cap rank `#150–#500` equity universe and persi
 - Runs snapshot integrity checks (`validate_universe_snapshot`), persists `universe_snapshots`, `universe_exclusions`, and `pipeline_runs` to DuckDB, exports CSV splits, and supports quarter-over-quarter diffs.
 
 ## Phase 2: Quantitative Engine
-
-See [PHASE2_STATUS.md](PHASE2_STATUS.md) for the full Phase 2 breakdown and remaining live-environment validation steps.
 
 ### Components
 
@@ -119,7 +121,31 @@ Run Phase 3 (Document Extraction & Anonymization; requires persisted `quant_metr
 uv run python run_quarterly.py --stage dossiers --quarter FY27_Q3 --source local --local-dir data/raw/docs --export-dir data/processed/FY27_Q3
 ```
 
-Run all stages together:
+Run Stage 3 Local LLM Rubric & Swiss Pairwise Tournament (use `--llm-backend mlx` after `uv sync --extra qualitative`, or `--llm-backend heuristic` for offline dry runs):
+
+```bash
+uv run python run_quarterly.py --stage llm --quarter FY27_Q3 --llm-backend mlx --export-dir data/processed/FY27_Q3
+```
+
+Benchmark Apple Silicon MLX KV prefix caching on your M5 Max (128 GB):
+
+```bash
+uv run python run_quarterly.py --stage benchmark --quarter FY27_Q3 --llm-backend mlx --benchmark-tokens 30000
+```
+
+Generate Stage 4 Kill-Switch Tear-Sheets, 10-Minute Near-Miss Audit, and Portfolio Hysteresis / Tax-Gate Review:
+
+```bash
+uv run python run_quarterly.py --stage report --quarter FY27_Q3 --positions-file data/positions.csv --report-dir data/processed/FY27_Q3/stage4_reports
+```
+
+Run Inter-Quarter Portfolio Corporate Announcement Alerts (daily/weekly cron):
+
+```bash
+uv run python run_quarterly.py --stage alerts --quarter FY27_Q3 --source hybrid --portfolio-file data/portfolio.txt --alert-days 30
+```
+
+Run all stages end-to-end:
 
 ```bash
 uv run python run_quarterly.py --stage all --quarter FY27_Q3 --source hybrid
@@ -129,21 +155,27 @@ uv run python run_quarterly.py --stage all --quarter FY27_Q3 --source hybrid
 
 | Flag | Description |
 | --- | --- |
-| `--stage {universe,quant,dossiers,all}` | Pipeline stage to execute (default: `universe`) |
+| `--stage {universe,quant,dossiers,llm,report,alerts,benchmark,all}` | Pipeline stage to execute (default: `universe`) |
 | `--quarter ID` | Required quarter identifier (e.g., `FY27_Q3`) |
 | `--source {hybrid,nse,tapetide,local}` | Data source for pipeline execution (default: `hybrid`) |
-| `--as-of YYYY-MM-DD` | Effective date for liquidity lookback, IPO age, and 36-month corporate-action lookback |
+| `--as-of YYYY-MM-DD` | Effective date for liquidity lookback, IPO age, corporate-action lookback, and STCG/LTCG tax-gate |
 | `--local-dir PATH` | Directory containing local CSV/XLSX universe files, `asm.csv`/`gsm.csv`, Screener exports, XBRL XMLs, announcements, quant fixtures, or company documents |
 | `--portfolio-file PATH` | Optional CSV or newline-separated ticker file of existing holdings to force-include |
-| `--export-dir PATH` | Write CSV/Markdown/JSON exports for universe splits, quant outputs (including `quant_demerger_queue.csv`), and qualitative dossiers (`dossiers/`, `qualitative_dossier_manifest.csv`, `quant_only_watch.csv`) |
+| `--positions-file PATH` | Optional CSV/JSON file of portfolio positions (entry date, cost basis, current value) for hysteresis and STCG/LTCG tax-gate |
+| `--export-dir PATH` | Write CSV/Markdown/JSON exports across all stages |
+| `--report-dir PATH` | Output directory for Stage 4 Kill-Switch Tear-Sheets (Markdown + HTML) and Near-Miss Audit |
 | `--show-ipo-watchlist` | Display top 20 recent-IPO watchlist entries |
 | `--diff-from QUARTER_ID` | Print added, removed, and rank movers compared to a stored quarter |
 | `--config PATH` | Path to settings YAML file (default: `config/settings.yaml`) |
 | `--db PATH` | Override DuckDB path from `settings.yaml` |
 | `--refresh` | Bypass cached API/CSV files and re-fetch from NSE |
 | `--target-pool N` | Override target shortlist pool size for Phase 2 quant screening |
-| `--tickers LIST` | Optional comma-separated ticker filter for Phase 3 dossier preparation |
+| `--tickers LIST` | Optional comma-separated ticker filter for dossiers, llm, or alerts stages |
 | `--no-anonymize` | Disable entity anonymization when building Phase 3 qualitative dossiers |
+| `--llm-backend {mlx,heuristic}` | Override local LLM backend (`mlx` for Apple Silicon `mlx-lm`, `heuristic` for offline dry runs) |
+| `--mlx-model MODEL_ID` | Override MLX model ID from `settings.yaml` |
+| `--alert-days N` | Lookback window in days for inter-quarter corporate announcement alerts |
+| `--benchmark-tokens N` | Synthetic dossier token count for `--stage benchmark` (default: `30000`) |
 
 ## Verification
 
@@ -155,5 +187,4 @@ uv run pytest -v
 
 ## Related Documents
 
-- [PHASE2_STATUS.md](PHASE2_STATUS.md) — Phase 2 component breakdown, verification snapshot, and remaining live-environment checklist.
 - [biases_and_pitfalls.txt](biases_and_pitfalls.txt) — Screening bias and operational pitfall checklist.

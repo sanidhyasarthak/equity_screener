@@ -305,6 +305,9 @@ def audit_anonymization_leakage(text: str, spec: EntitySpec) -> list[str]:
     for sub in spec.subsidiaries:
         if _is_distinctive_term(sub):
             _check(sub, "SUBSIDIARY")
+        core_sub = _strip_legal_suffix(sub)
+        if core_sub and core_sub.lower() != sub.strip().lower() and _is_distinctive_term(core_sub):
+            _check(core_sub, "SUBSIDIARY")
 
     for dom in spec.domains:
         _check(dom, "DOMAIN")

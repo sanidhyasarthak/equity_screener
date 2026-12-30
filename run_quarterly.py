@@ -13,6 +13,7 @@ from src.db import (
     diff_universe_snapshots,
     get_connection,
     load_ipo_watchlist,
+    load_llm_evaluations,
     load_qualitative_dossiers,
     load_quant_metrics,
     load_universe_snapshot,
@@ -21,6 +22,25 @@ from src.ingestion.universe_builder import (
     UniverseBuildResult,
     build_universe,
     export_universe_csvs,
+)
+from src.portfolio.alerts import (
+    AlertScanResult,
+    export_portfolio_alerts,
+    monitor_portfolio_alerts,
+)
+from src.portfolio.hysteresis import (
+    PortfolioReviewResult,
+    run_portfolio_hysteresis_review,
+)
+from src.qualitative.eval_pipeline import (
+    QualitativeEvalResult,
+    export_llm_evaluations,
+    run_qualitative_evaluation,
+)
+from src.qualitative.llm_runner import (
+    MLXBenchmarkResult,
+    benchmark_mlx_kv_cache,
+    create_llm_backend,
 )
 from src.qualitative.pipeline import (
     QualitativePrepResult,
@@ -31,6 +51,10 @@ from src.quant.pipeline import (
     QuantBuildResult,
     export_quant_csvs,
     run_quant_screen,
+)
+from src.reporting.tearsheet_gen import (
+    Stage4PackageResult,
+    generate_stage4_package,
 )
 
 console = Console()
@@ -307,7 +331,7 @@ def _render_dossiers_summary(
     stats.add_row("Anonymization Leaks", str(summary["total_leaks"]))
     stats.add_row(
         "Min / Avg / Max Tokens",
-        (f"{summary['min_tokens']} / {summary['avg_tokens']} / {summary['max_tokens']}"),
+        f"{summary['min_tokens']} / {summary['avg_tokens']} / {summary['max_tokens']}",
     )
     console.print(stats)
 
@@ -349,18 +373,167 @@ def _render_dossiers_summary(
     console.print(detail)
 
 
+def _render_llm_summary(result: QualitativeEvalResult, db_path: Path) -> None:
+    summary = result.summary_dict()
+    stats = Table(title=f"Stage 3 Local LLM & Tournament Summary — {result.quarter_id}")
+    stats.add_column("Metric", style="bold")
+    stats.add_column("Value", justify="right")
+    stats.add_row("Backend / Model", f"{summary['backend_name']} ({summary['model_id']})")
+    stats.add_row("Evaluated Dossiers", str(summary["evaluated_count"]))
+    stats.add_row("Skipped (QUANT_ONLY_WATCH)", str(summary["skipped_quant_only_watch"]))
+    stats.add_row("Pass 1 Rubric Survivors", str(summary["pass1_survivors_count"]))
+    stats.add_row("Finalists", str(summary["finalists_count"]))
+    stats.add_row("Avg Verified Quotes %", f"{summary['avg_verified_quotes_pct']:.1f}%")
+    stats.add_row(
+        "Tournament Rounds / Matches",
+        f"{summary['tournament_rounds']} / {summary['tournament_matches']}",
+    )
+    stats.add_row(
+        "Position-Bias Splits",
+        f"{summary['position_bias_splits']} ({summary['position_bias_rate']:.1f}%)",
+    )
+    console.print(stats)
+
+    conn = get_connection(db_path)
+    try:
+        rows = load_llm_evaluations(conn, result.quarter_id)
+    finally:
+        conn.close()
+
+    board = Table(title=f"Finalist Leaderboard ({len(rows)} rows persisted in {db_path})")
+    board.add_column("Rank", justify="right")
+    board.add_column("Ticker", style="cyan")
+    board.add_column("Anon ID")
+    board.add_column("Pass 1", justify="right")
+    board.add_column("Elo", justify="right")
+    board.add_column("W-L-T", justify="center")
+    board.add_column("Quotes %", justify="right")
+    board.add_column("Status")
+    for row in rows[:20]:
+        wlt = (
+            f"{row['tournament_wins']:.0f}-{row['tournament_losses']:.0f}-"
+            f"{row['tournament_ties']:.0f}"
+            if row["tournament_elo"] is not None
+            else "-"
+        )
+        status = "FINALIST" if row["is_finalist"] else (row["rejection_reason"] or "ELIMINATED")
+        board.add_row(
+            str(row["final_rank"]) if row["final_rank"] is not None else "-",
+            row["ticker"],
+            row["anon_id"],
+            f"{row['pass1_score']:.1f}" if row["pass1_score"] is not None else "-",
+            f"{row['tournament_elo']:.1f}" if row["tournament_elo"] is not None else "-",
+            wlt,
+            f"{row['verified_quotes_pct']:.0f}%",
+            status[:54],
+        )
+    console.print(board)
+
+
+def _render_stage4_summary(
+    package: Stage4PackageResult,
+    review: PortfolioReviewResult | None,
+) -> None:
+    stats = Table(title=f"Stage 4 Manual 10-Year Review Package — {package.quarter_id}")
+    stats.add_column("Artifact", style="bold")
+    stats.add_column("Value")
+    stats.add_row("Output Directory", str(package.output_dir))
+    stats.add_row("Kill-Switch Tear-Sheets", str(package.finalist_count))
+    stats.add_row("Near-Misses (#13-#20)", str(package.near_miss_count))
+    stats.add_row("Top Quant Rejects Audited", str(package.top_quant_rejects_count))
+    if package.index_html_path:
+        stats.add_row("Master Index (HTML)", str(package.index_html_path))
+    if package.near_miss_html_path:
+        stats.add_row("Near-Miss Audit (HTML)", str(package.near_miss_html_path))
+    console.print(stats)
+
+    if review is not None and review.decisions:
+        h_table = Table(title=f"Portfolio Hysteresis & Tax-Gate Decisions — {review.quarter_id}")
+        h_table.add_column("Ticker", style="cyan")
+        h_table.add_column("Held", justify="center")
+        h_table.add_column("Q-Rank", justify="right")
+        h_table.add_column("F-Rank", justify="right")
+        h_table.add_column("Action", style="bold")
+        h_table.add_column("Tax")
+        h_table.add_column("Reason")
+        for d in review.decisions[:25]:
+            tax_txt = (
+                f"{d.tax_assessment.tax_regime} ({d.tax_assessment.months_held:.1f}m)"
+                if d.tax_assessment
+                else "-"
+            )
+            h_table.add_row(
+                d.ticker,
+                "Y" if d.in_portfolio else "N",
+                str(d.quant_rank) if d.quant_rank is not None else "-",
+                str(d.final_rank) if d.final_rank is not None else "-",
+                d.action,
+                tax_txt,
+                d.reason[:64],
+            )
+        console.print(h_table)
+
+
+def _render_alerts_summary(result: AlertScanResult) -> None:
+    summary = result.summary_dict()
+    stats = Table(title="Inter-Quarter Alert Monitor")
+    stats.add_column("Metric", style="bold")
+    stats.add_column("Value", justify="right")
+    stats.add_row("As-Of Date", summary["as_of_date"])
+    stats.add_row("Lookback Days", str(summary["lookback_days"]))
+    stats.add_row("Monitored Holdings", str(summary["monitored_count"]))
+    stats.add_row("Total Alerts", str(summary["alerts_total"]))
+    stats.add_row("  CRITICAL", str(summary["critical_count"]))
+    stats.add_row("  HIGH", str(summary["high_count"]))
+    stats.add_row("  MEDIUM", str(summary["medium_count"]))
+    console.print(stats)
+
+    if result.alerts:
+        a_table = Table(title="Detected Corporate Alerts")
+        a_table.add_column("Severity", style="red")
+        a_table.add_column("Ticker", style="cyan")
+        a_table.add_column("Date")
+        a_table.add_column("Type")
+        a_table.add_column("Headline")
+        for alert in result.alerts[:25]:
+            a_table.add_row(
+                alert.severity,
+                alert.ticker,
+                alert.event_date.isoformat() if alert.event_date else "-",
+                alert.alert_type,
+                alert.headline[:72],
+            )
+        console.print(a_table)
+
+
+def _render_benchmark_summary(bench: MLXBenchmarkResult) -> None:
+    table = Table(title=f"Apple Silicon MLX KV-Cache Benchmark — {bench.model_id}")
+    table.add_column("Metric", style="bold")
+    table.add_column("Value", justify="right")
+    table.add_row("Dossier Prompt Tokens", f"{bench.dossier_tokens:,}")
+    table.add_row("Prefix Prefill Time (s)", f"{bench.prefill_seconds:.3f}")
+    table.add_row("Prefill Throughput (tok/s)", f"{bench.prefill_tokens_per_sec:,.1f}")
+    table.add_row("Avg Pass Latency (s)", f"{bench.avg_pass_seconds:.3f}")
+    table.add_row(
+        "KV-Cache Reused Passes", f"{bench.cache_reused_passes} / {len(bench.pass_timings)}"
+    )
+    if bench.peak_memory_gb is not None:
+        table.add_row("Peak Unified Memory (GB)", f"{bench.peak_memory_gb:.2f}")
+    console.print(table)
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "NSE Mid/Smallcap Equity Screener — "
-            "Phase 1 Universe Builder, Phase 2 Quant Engine & Phase 3 Document Extraction"
+            "NSE Mid/Smallcap Quant + Local LLM Screening Pipeline — "
+            "Stages 1 to 4, Portfolio Hysteresis & Inter-Quarter Alerts"
         )
     )
     parser.add_argument(
         "--stage",
-        choices=["universe", "quant", "dossiers", "all"],
+        choices=["universe", "quant", "dossiers", "llm", "report", "alerts", "benchmark", "all"],
         default="universe",
-        help="Pipeline stage to execute (universe, quant, dossiers, or all).",
+        help="Pipeline stage to execute.",
     )
     parser.add_argument(
         "--quarter",
@@ -377,13 +550,13 @@ def parse_args() -> argparse.Namespace:
         "--as-of",
         dest="as_of",
         default=None,
-        help="Effective date (YYYY-MM-DD) for liquidity lookback and IPO age.",
+        help="Effective date (YYYY-MM-DD) for lookbacks, IPO age, and tax-gate calculations.",
     )
     parser.add_argument(
         "--local-dir",
         dest="local_dir",
         default=None,
-        help="Directory containing local CSV/XLSX universe files (or local asm.csv/gsm.csv).",
+        help="Directory containing local universe/quant/docs/announcement fixtures.",
     )
     parser.add_argument(
         "--portfolio-file",
@@ -392,10 +565,22 @@ def parse_args() -> argparse.Namespace:
         help="Optional CSV or newline-separated ticker file of existing holdings.",
     )
     parser.add_argument(
+        "--positions-file",
+        dest="positions_file",
+        default=None,
+        help="Optional CSV/JSON file of portfolio positions for hysteresis and tax-gate.",
+    )
+    parser.add_argument(
         "--export-dir",
         dest="export_dir",
         default=None,
-        help="Optional directory to write CSV exports (survivors, splits, exclusions, IPOs).",
+        help="Optional directory to write CSV/JSON exports.",
+    )
+    parser.add_argument(
+        "--report-dir",
+        dest="report_dir",
+        default=None,
+        help="Optional directory for Stage 4 Kill-Switch Tear-Sheets and Near-Miss Audit.",
     )
     parser.add_argument(
         "--show-ipo-watchlist",
@@ -434,13 +619,40 @@ def parse_args() -> argparse.Namespace:
         "--tickers",
         dest="tickers",
         default=None,
-        help="Optional comma-separated ticker filter for Stage 3 dossier preparation.",
+        help="Optional comma-separated ticker filter for dossiers/llm/alerts stages.",
     )
     parser.add_argument(
         "--no-anonymize",
         dest="no_anonymize",
         action="store_true",
         help="Disable entity anonymization when building Stage 3 qualitative dossiers.",
+    )
+    parser.add_argument(
+        "--llm-backend",
+        dest="llm_backend",
+        choices=["mlx", "heuristic"],
+        default=None,
+        help="Override local LLM backend (mlx for Apple Silicon, heuristic for offline dry runs).",
+    )
+    parser.add_argument(
+        "--mlx-model",
+        dest="mlx_model",
+        default=None,
+        help="Override MLX model identifier from settings.yaml.",
+    )
+    parser.add_argument(
+        "--alert-days",
+        dest="alert_days",
+        type=int,
+        default=None,
+        help="Lookback window in days for inter-quarter corporate alerts.",
+    )
+    parser.add_argument(
+        "--benchmark-tokens",
+        dest="benchmark_tokens",
+        type=int,
+        default=30000,
+        help="Synthetic dossier token count for --stage benchmark.",
     )
     return parser.parse_args()
 
@@ -451,12 +663,31 @@ def main() -> None:
     as_of = date.fromisoformat(args.as_of) if args.as_of else None
     local_dir = Path(args.local_dir) if args.local_dir else None
     db_path = Path(args.db) if args.db else Path(settings.project.db_path)
+    positions_file = Path(args.positions_file) if args.positions_file else None
+    ticker_filter = (
+        [t.strip().upper() for t in args.tickers.split(",") if t.strip()] if args.tickers else None
+    )
 
     portfolio_tickers = {
         t.strip().upper() for t in settings.universe.portfolio_holdings if t.strip()
     }
     if args.portfolio_file:
         portfolio_tickers |= _load_portfolio_file(Path(args.portfolio_file))
+    if positions_file and positions_file.exists():
+        portfolio_tickers |= _load_portfolio_file(positions_file)
+
+    if args.stage == "benchmark":
+        q_cfg = settings.qualitative
+        if args.mlx_model:
+            q_cfg = q_cfg.model_copy(update={"mlx_model": args.mlx_model})
+        backend = create_llm_backend(q_cfg, backend_override=args.llm_backend)
+        bench = benchmark_mlx_kv_cache(
+            q_cfg,
+            target_tokens=args.benchmark_tokens,
+            backend=backend,
+        )
+        _render_benchmark_summary(bench)
+        return
 
     if args.stage in {"universe", "all"}:
         result = build_universe(
@@ -498,11 +729,6 @@ def main() -> None:
         _render_quant_summary(q_result, db_path)
 
     if args.stage in {"dossiers", "all"}:
-        ticker_filter = (
-            [t.strip().upper() for t in args.tickers.split(",") if t.strip()]
-            if args.tickers
-            else None
-        )
         d_result = build_qualitative_dossiers(
             quarter_id=args.quarter,
             settings=settings,
@@ -519,6 +745,67 @@ def main() -> None:
             for label, path in d_exported.items():
                 console.print(f"Exported {label}: {path}")
         _render_dossiers_summary(d_result, db_path)
+
+    if args.stage in {"llm", "all"}:
+        llm_res = run_qualitative_evaluation(
+            quarter_id=args.quarter,
+            settings=settings,
+            as_of_date=as_of,
+            db_path=db_path,
+            backend_override=args.llm_backend,
+            model_override=args.mlx_model,
+            tickers=ticker_filter,
+        )
+        if args.export_dir:
+            l_exported = export_llm_evaluations(llm_res, Path(args.export_dir))
+            for label, path in l_exported.items():
+                console.print(f"Exported {label}: {path}")
+        _render_llm_summary(llm_res, db_path)
+
+    if args.stage in {"alerts", "all"}:
+        alert_tickers = sorted(ticker_filter or portfolio_tickers)
+        if alert_tickers or args.stage == "alerts":
+            alert_res = monitor_portfolio_alerts(
+                alert_tickers,
+                settings=settings,
+                source=args.source,
+                as_of_date=as_of,
+                lookback_days=args.alert_days,
+                local_dir=local_dir,
+                db_path=db_path,
+                force_refresh=args.refresh,
+            )
+            if args.export_dir:
+                a_exported = export_portfolio_alerts(alert_res, Path(args.export_dir))
+                for label, path in a_exported.items():
+                    console.print(f"Exported {label}: {path}")
+            _render_alerts_summary(alert_res)
+
+    if args.stage in {"report", "all"}:
+        report_out = (
+            Path(args.report_dir)
+            if args.report_dir
+            else (
+                Path(args.export_dir) / "stage4_reports"
+                if args.export_dir
+                else Path(settings.project.processed_dir) / args.quarter / "stage4_reports"
+            )
+        )
+        pkg = generate_stage4_package(
+            quarter_id=args.quarter,
+            settings=settings,
+            as_of_date=as_of,
+            db_path=db_path,
+            output_dir=report_out,
+        )
+        review = run_portfolio_hysteresis_review(
+            quarter_id=args.quarter,
+            settings=settings,
+            as_of_date=as_of,
+            db_path=db_path,
+            positions_file=positions_file,
+        )
+        _render_stage4_summary(pkg, review)
 
 
 if __name__ == "__main__":

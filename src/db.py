@@ -8,7 +8,11 @@ from typing import TYPE_CHECKING, Any
 import duckdb
 
 if TYPE_CHECKING:
+    from src.ingestion.fundamentals import CompanyFundamentals
     from src.ingestion.universe_builder import UniverseBuildResult
+    from src.portfolio.alerts import CorporateAlert
+    from src.portfolio.hysteresis import PortfolioPosition
+    from src.qualitative.eval_pipeline import QualitativeEvalResult
     from src.qualitative.pipeline import QualitativePrepResult
     from src.quant.pipeline import QuantBuildResult
 
@@ -140,6 +144,70 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         section_tokens_json JSON,
         warnings_json JSON,
         PRIMARY KEY (quarter_id, ticker)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS company_fundamentals (
+        quarter_id VARCHAR,
+        ticker VARCHAR,
+        fundamentals_json JSON,
+        PRIMARY KEY (quarter_id, ticker)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS llm_evaluations (
+        quarter_id VARCHAR,
+        ticker VARCHAR,
+        anon_id VARCHAR,
+        disclosure_tier VARCHAR,
+        pass1_rubric_json JSON,
+        pass2_governance_json JSON,
+        pass3_guidance_json JSON,
+        pass4_bear_case_json JSON,
+        pass1_score DOUBLE,
+        passed_pass1 BOOLEAN,
+        total_claims INTEGER,
+        verified_claims INTEGER,
+        verified_quotes_pct DOUBLE,
+        tournament_elo DOUBLE,
+        tournament_wins DOUBLE,
+        tournament_losses DOUBLE,
+        tournament_ties DOUBLE,
+        final_rank INTEGER,
+        is_finalist BOOLEAN,
+        rejection_reason VARCHAR,
+        top_3_bear_risks JSON,
+        bull_summary VARCHAR,
+        model_id VARCHAR,
+        PRIMARY KEY (quarter_id, ticker)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS portfolio_positions (
+        ticker VARCHAR PRIMARY KEY,
+        entry_date DATE,
+        entry_price DOUBLE,
+        shares DOUBLE,
+        sector VARCHAR,
+        value_chain_theme VARCHAR,
+        cost_basis_cr DOUBLE,
+        current_value_cr DOUBLE,
+        unrealized_gain_cr DOUBLE,
+        consecutive_low_rank_quarters INTEGER,
+        status VARCHAR,
+        updated_at TIMESTAMP
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS portfolio_alerts (
+        alert_id VARCHAR PRIMARY KEY,
+        ticker VARCHAR,
+        event_date DATE,
+        alert_type VARCHAR,
+        severity VARCHAR,
+        headline VARCHAR,
+        source_url VARCHAR,
+        detected_at TIMESTAMP
     )
     """,
 )
@@ -446,6 +514,20 @@ def save_quant_result(conn: duckdb.DuckDBPyConnection, result: QuantBuildResult)
                     [(quarter_id, t) for t in demerger_tickers],
                 )
 
+        if result.fundamentals:
+            conn.execute("DELETE FROM company_fundamentals WHERE quarter_id = ?", [quarter_id])
+            conn.executemany(
+                """
+                INSERT INTO company_fundamentals (
+                    quarter_id, ticker, fundamentals_json
+                ) VALUES (?, ?, ?)
+                """,
+                [
+                    (quarter_id, comp.ticker.strip().upper(), comp.model_dump_json())
+                    for comp in result.fundamentals
+                ],
+            )
+
         conn.execute(
             """
             INSERT INTO pipeline_runs (
@@ -663,5 +745,324 @@ def load_anonymization_maps(
         ORDER BY anon_id ASC, ticker ASC
         """,
         [quarter_id],
+    )
+    return _fetch_dicts(cursor)
+
+
+def save_company_fundamentals(
+    conn: duckdb.DuckDBPyConnection,
+    quarter_id: str,
+    companies: list[CompanyFundamentals],
+) -> None:
+    init_schema(conn)
+    conn.begin()
+    try:
+        conn.execute("DELETE FROM company_fundamentals WHERE quarter_id = ?", [quarter_id])
+        if companies:
+            conn.executemany(
+                """
+                INSERT INTO company_fundamentals (
+                    quarter_id, ticker, fundamentals_json
+                ) VALUES (?, ?, ?)
+                """,
+                [
+                    (quarter_id, comp.ticker.strip().upper(), comp.model_dump_json())
+                    for comp in companies
+                ],
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def load_company_fundamentals(
+    conn: duckdb.DuckDBPyConnection,
+    quarter_id: str,
+) -> dict[str, dict[str, Any]]:
+    init_schema(conn)
+    cursor = conn.execute(
+        """
+        SELECT ticker, fundamentals_json
+        FROM company_fundamentals
+        WHERE quarter_id = ?
+        ORDER BY ticker ASC
+        """,
+        [quarter_id],
+    )
+    rows = _fetch_dicts(cursor)
+    out: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        raw = row.get("fundamentals_json")
+        if isinstance(raw, str):
+            out[str(row["ticker"]).upper()] = json.loads(raw)
+        elif isinstance(raw, dict):
+            out[str(row["ticker"]).upper()] = raw
+    return out
+
+
+def save_llm_evaluations(
+    conn: duckdb.DuckDBPyConnection,
+    result: QualitativeEvalResult,
+) -> None:
+    init_schema(conn)
+    quarter_id = result.quarter_id
+    now = datetime.now(UTC).replace(tzinfo=None)
+    run_id = f"{quarter_id}_llm_{now.strftime('%Y%m%dT%H%M%S%f')}"
+
+    conn.begin()
+    try:
+        conn.execute("DELETE FROM llm_evaluations WHERE quarter_id = ?", [quarter_id])
+        if result.evaluations:
+            conn.executemany(
+                """
+                INSERT INTO llm_evaluations (
+                    quarter_id, ticker, anon_id, disclosure_tier,
+                    pass1_rubric_json, pass2_governance_json,
+                    pass3_guidance_json, pass4_bear_case_json,
+                    pass1_score, passed_pass1, total_claims,
+                    verified_claims, verified_quotes_pct,
+                    tournament_elo, tournament_wins, tournament_losses,
+                    tournament_ties, final_rank, is_finalist,
+                    rejection_reason, top_3_bear_risks, bull_summary, model_id
+                ) VALUES (
+                    ?, ?, ?, ?,
+                    ?, ?,
+                    ?, ?,
+                    ?, ?, ?,
+                    ?, ?,
+                    ?, ?, ?,
+                    ?, ?, ?,
+                    ?, ?, ?, ?
+                )
+                """,
+                [
+                    (
+                        ev.quarter_id,
+                        ev.ticker,
+                        ev.anon_id,
+                        ev.disclosure_tier,
+                        ev.pass1_rubric.model_dump_json() if ev.pass1_rubric else None,
+                        ev.pass2_governance.model_dump_json() if ev.pass2_governance else None,
+                        ev.pass3_guidance.model_dump_json() if ev.pass3_guidance else None,
+                        ev.pass4_bear_case.model_dump_json() if ev.pass4_bear_case else None,
+                        ev.pass1_score,
+                        ev.passed_pass1,
+                        ev.total_claims,
+                        ev.verified_claims,
+                        ev.verified_quotes_pct,
+                        ev.tournament_elo,
+                        ev.tournament_wins,
+                        ev.tournament_losses,
+                        ev.tournament_ties,
+                        ev.final_rank,
+                        ev.is_finalist,
+                        ev.rejection_reason,
+                        json.dumps([r.model_dump(mode="json") for r in ev.top_3_bear_risks]),
+                        ev.bull_summary,
+                        ev.model_id,
+                    )
+                    for ev in result.evaluations
+                ],
+            )
+        conn.execute(
+            """
+            INSERT INTO pipeline_runs (
+                run_id, quarter_id, stage, as_of_date, source, mcap_basis,
+                started_at, finished_at, status, summary_json, config_hash, frozen_until_quarter
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                run_id,
+                quarter_id,
+                "llm",
+                result.as_of_date,
+                result.backend_name,
+                "QUALITATIVE_LLM_TOURNAMENT",
+                now,
+                now,
+                "SUCCESS",
+                json.dumps(result.summary_dict()),
+                None,
+                None,
+            ],
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def load_llm_evaluations(
+    conn: duckdb.DuckDBPyConnection,
+    quarter_id: str,
+    *,
+    only_finalists: bool = False,
+) -> list[dict[str, Any]]:
+    init_schema(conn)
+    where = "WHERE quarter_id = ?"
+    params: list[Any] = [quarter_id]
+    if only_finalists:
+        where += " AND is_finalist = TRUE"
+    cursor = conn.execute(
+        f"""
+        SELECT quarter_id, ticker, anon_id, disclosure_tier,
+               pass1_rubric_json, pass2_governance_json,
+               pass3_guidance_json, pass4_bear_case_json,
+               pass1_score, passed_pass1, total_claims,
+               verified_claims, verified_quotes_pct,
+               tournament_elo, tournament_wins, tournament_losses,
+               tournament_ties, final_rank, is_finalist,
+               rejection_reason, top_3_bear_risks, bull_summary, model_id
+        FROM llm_evaluations
+        {where}
+        ORDER BY final_rank ASC NULLS LAST, pass1_score DESC NULLS LAST, ticker ASC
+        """,
+        params,
+    )
+    return _fetch_dicts(cursor)
+
+
+def load_rank_history_for_tickers(
+    conn: duckdb.DuckDBPyConnection,
+    tickers: list[str],
+) -> dict[str, list[dict[str, Any]]]:
+    init_schema(conn)
+    clean = sorted({t.strip().upper() for t in tickers if t.strip()})
+    if not clean:
+        return {}
+    placeholders = ", ".join("?" for _ in clean)
+    cursor = conn.execute(
+        f"""
+        SELECT q.quarter_id, q.ticker, q.quant_rank, q.disqualified,
+               q.disqualify_reason, e.final_rank, e.is_finalist, e.pass1_score
+        FROM quant_metrics q
+        LEFT JOIN llm_evaluations e
+          ON q.quarter_id = e.quarter_id AND q.ticker = e.ticker
+        WHERE q.ticker IN ({placeholders})
+        ORDER BY q.ticker ASC, q.quarter_id ASC
+        """,
+        clean,
+    )
+    grouped: dict[str, list[dict[str, Any]]] = {t: [] for t in clean}
+    for row in _fetch_dicts(cursor):
+        grouped[str(row["ticker"]).upper()].append(row)
+    return grouped
+
+
+def save_portfolio_positions(
+    conn: duckdb.DuckDBPyConnection,
+    positions: list[PortfolioPosition],
+) -> None:
+    init_schema(conn)
+    now = datetime.now(UTC).replace(tzinfo=None)
+    conn.begin()
+    try:
+        for pos in positions:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO portfolio_positions (
+                    ticker, entry_date, entry_price, shares, sector,
+                    value_chain_theme, cost_basis_cr, current_value_cr,
+                    unrealized_gain_cr, consecutive_low_rank_quarters,
+                    status, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    pos.ticker.strip().upper(),
+                    pos.entry_date,
+                    pos.entry_price,
+                    pos.shares,
+                    pos.sector,
+                    pos.value_chain_theme,
+                    pos.cost_basis_cr,
+                    pos.current_value_cr,
+                    pos.unrealized_gain_cr,
+                    pos.consecutive_low_rank_quarters,
+                    pos.status,
+                    now,
+                ],
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def load_portfolio_positions(conn: duckdb.DuckDBPyConnection) -> list[dict[str, Any]]:
+    init_schema(conn)
+    cursor = conn.execute(
+        """
+        SELECT ticker, entry_date, entry_price, shares, sector,
+               value_chain_theme, cost_basis_cr, current_value_cr,
+               unrealized_gain_cr, consecutive_low_rank_quarters,
+               status, updated_at
+        FROM portfolio_positions
+        ORDER BY ticker ASC
+        """
+    )
+    return _fetch_dicts(cursor)
+
+
+def save_portfolio_alerts(
+    conn: duckdb.DuckDBPyConnection,
+    alerts: list[CorporateAlert],
+) -> None:
+    init_schema(conn)
+    now = datetime.now(UTC).replace(tzinfo=None)
+    conn.begin()
+    try:
+        for alert in alerts:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO portfolio_alerts (
+                    alert_id, ticker, event_date, alert_type,
+                    severity, headline, source_url, detected_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    alert.alert_id,
+                    alert.ticker.strip().upper(),
+                    alert.event_date,
+                    alert.alert_type,
+                    alert.severity,
+                    alert.headline,
+                    alert.source_url,
+                    now,
+                ],
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def load_portfolio_alerts(
+    conn: duckdb.DuckDBPyConnection,
+    *,
+    tickers: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    init_schema(conn)
+    if tickers:
+        clean = sorted({t.strip().upper() for t in tickers if t.strip()})
+        placeholders = ", ".join("?" for _ in clean)
+        cursor = conn.execute(
+            f"""
+            SELECT alert_id, ticker, event_date, alert_type,
+                   severity, headline, source_url, detected_at
+            FROM portfolio_alerts
+            WHERE ticker IN ({placeholders})
+            ORDER BY event_date DESC NULLS LAST, ticker ASC
+            """,
+            clean,
+        )
+        return _fetch_dicts(cursor)
+    cursor = conn.execute(
+        """
+        SELECT alert_id, ticker, event_date, alert_type,
+               severity, headline, source_url, detected_at
+        FROM portfolio_alerts
+        ORDER BY event_date DESC NULLS LAST, ticker ASC
+        """
     )
     return _fetch_dicts(cursor)

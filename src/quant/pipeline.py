@@ -37,6 +37,7 @@ class QuantBuildResult(BaseModel):
     frozen_until_quarter: str = ""
     freeze_warnings: list[str] = Field(default_factory=list)
     metrics: list[QuantMetricRow] = Field(default_factory=list)
+    fundamentals: list[CompanyFundamentals] = Field(default_factory=list)
     provider_notes: list[str] = Field(default_factory=list)
 
     def summary_dict(self) -> dict[str, Any]:
@@ -205,6 +206,7 @@ def run_quant_screen(
         frozen_until_quarter=frozen_until,
         freeze_warnings=freeze_warnings,
         metrics=metrics,
+        fundamentals=companies,
         provider_notes=notes,
     )
 

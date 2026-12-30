@@ -140,6 +140,14 @@ class QualitativeConfig(BaseModel):
     quote_fuzzy_threshold: float = Field(default=0.90, ge=0.0, le=1.0)
     anonymize_entities: bool = True
     include_demerger_queue: bool = True
+    prompts_dir: str = "config/prompts"
+    tournament_rounds: int = Field(default=5, ge=1)
+    tournament_initial_elo: float = Field(default=1500.0, gt=0.0)
+    tournament_k_factor: float = Field(default=32.0, gt=0.0)
+    margin_cycle_crowding_bps: float = Field(default=300.0, ge=0.0)
+    llm_backend: Literal["mlx", "heuristic"] = "mlx"
+    mlx_max_tokens: int = Field(default=2048, ge=128)
+    mlx_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
 
     @model_validator(mode="after")
     def validate_qualitative_bounds(self) -> QualitativeConfig:
@@ -150,12 +158,33 @@ class QualitativeConfig(BaseModel):
         return self
 
 
+class PortfolioConfig(BaseModel):
+    max_sector_weight_pct: float = Field(default=25.0, gt=0.0, le=100.0)
+    max_stocks_per_value_chain: int = Field(default=2, ge=1)
+    exit_rank_threshold: int = Field(default=45, ge=1)
+    exit_consecutive_quarters: int = Field(default=2, ge=1)
+    stcg_rate_pct: float = Field(default=20.0, ge=0.0, le=100.0)
+    ltcg_rate_pct: float = Field(default=12.5, ge=0.0, le=100.0)
+    ltcg_exemption_inr_lakh: float = Field(default=1.25, ge=0.0)
+    tax_gate_hold_start_days: int = Field(default=270, ge=0)
+    ltcg_holding_days: int = Field(default=365, ge=1)
+    pledge_spike_threshold_pct: float = Field(default=5.0, ge=0.0)
+    alert_lookback_days: int = Field(default=30, ge=1)
+
+    @model_validator(mode="after")
+    def validate_portfolio_bounds(self) -> PortfolioConfig:
+        if self.tax_gate_hold_start_days > self.ltcg_holding_days:
+            raise ValueError("tax_gate_hold_start_days cannot exceed ltcg_holding_days")
+        return self
+
+
 class PipelineSettings(BaseModel):
     project: ProjectConfig = Field(default_factory=ProjectConfig)
     tapetide: TapetideConfig = Field(default_factory=TapetideConfig)
     universe: UniverseConfig = Field(default_factory=UniverseConfig)
     quant: QuantConfig = Field(default_factory=QuantConfig)
     qualitative: QualitativeConfig = Field(default_factory=QualitativeConfig)
+    portfolio: PortfolioConfig = Field(default_factory=PortfolioConfig)
 
 
 def compute_quant_config_hash(cfg: QuantConfig) -> str:

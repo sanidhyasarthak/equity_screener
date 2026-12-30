@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from src.config import PipelineSettings
 from src.db import (
     get_connection,
+    load_company_fundamentals,
     load_quant_metrics,
     load_universe_snapshot,
     save_qualitative_result,
@@ -28,7 +29,11 @@ from src.qualitative.anonymizer import (
     audit_anonymization_leakage,
     build_anonymization_map,
 )
-from src.qualitative.doc_extractor import assemble_dossier, estimate_tokens
+from src.qualitative.doc_extractor import (
+    _truncate_text_to_tokens,
+    assemble_dossier,
+    estimate_tokens,
+)
 from src.qualitative.fact_sheet import build_verified_fact_sheet, render_fact_sheet_block
 from src.quant.accounting_guards import evaluate_accounting_guards
 
@@ -142,6 +147,7 @@ def build_qualitative_dossiers(
     try:
         quant_rows = load_quant_metrics(conn, quarter_id)
         universe_rows = load_universe_snapshot(conn, quarter_id)
+        persisted_fundamentals = load_company_fundamentals(conn, quarter_id)
     finally:
         conn.close()
 
@@ -162,6 +168,11 @@ def build_qualitative_dossiers(
 
     notes: list[str] = []
     fund_map: dict[str, CompanyFundamentals] = dict(fundamentals_by_ticker or {})
+    if not fund_map and persisted_fundamentals:
+        for sym in target_tickers:
+            raw_fund = persisted_fundamentals.get(sym)
+            if raw_fund is not None:
+                fund_map[sym] = CompanyFundamentals.model_validate(raw_fund)
 
     tapetide_client = None
     owned_exchange_client: ExchangeFilingsClient | None = None
@@ -236,6 +247,7 @@ def build_qualitative_dossiers(
             coverage=bundle.coverage,
             fundamentals=comp,
             guard=guard,
+            crowding_bps_threshold=q_cfg.margin_cycle_crowding_bps,
         )
         fact_block = render_fact_sheet_block(fact_sheet)
         fact_tokens = estimate_tokens(fact_block)
@@ -260,35 +272,48 @@ def build_qualitative_dossiers(
         amap = build_anonymization_map(quarter_id, anon_id, spec)
         amaps.append(amap)
 
-        combined_raw = f"{fact_block}\n\n{extracted.markdown}" if extracted.markdown else fact_block
+        was_truncated = extracted.was_truncated
         if do_anonymize:
-            final_markdown = anonymize_text(combined_raw, amap, spec)
+            blinded_fact_block = anonymize_text(fact_block, amap, spec)
+            blinded_narrative = (
+                anonymize_text(extracted.markdown, amap, spec) if extracted.markdown else ""
+            )
             final_fact_json = anonymize_text(
                 json.dumps(fact_sheet.model_dump(mode="json"), indent=2),
                 amap,
                 spec,
             )
+        else:
+            blinded_fact_block = fact_block
+            blinded_narrative = extracted.markdown
+            final_fact_json = json.dumps(fact_sheet.model_dump(mode="json"), indent=2)
+
+        blinded_fact_tokens = estimate_tokens(blinded_fact_block)
+        max_narrative_budget = max(0, q_cfg.token_budget_max - blinded_fact_tokens)
+        if blinded_narrative and estimate_tokens(blinded_narrative) > max_narrative_budget:
+            blinded_narrative = _truncate_text_to_tokens(blinded_narrative, max_narrative_budget)
+            was_truncated = True
+
+        final_markdown = (
+            f"{blinded_fact_block}\n\n{blinded_narrative}"
+            if blinded_narrative
+            else blinded_fact_block
+        )
+
+        if do_anonymize:
             leaks = audit_anonymization_leakage(final_markdown, spec)
             fact_leaks = audit_anonymization_leakage(final_fact_json, spec)
             leaks = list(dict.fromkeys([*leaks, *fact_leaks]))
         else:
-            final_markdown = combined_raw
-            final_fact_json = json.dumps(fact_sheet.model_dump(mode="json"), indent=2)
             leaks = []
 
-        dossier_tokens = estimate_tokens(
-            final_markdown[len(fact_block) :].strip()
-            if final_markdown.startswith(fact_block)
-            else extracted.markdown
-        )
+        dossier_tokens = estimate_tokens(blinded_narrative) if blinded_narrative else 0
         total_tokens = estimate_tokens(final_markdown)
 
-        if extracted.was_truncated:
+        if was_truncated:
             budget_status = "TRUNCATED_TO_MAX"
         elif total_tokens < q_cfg.token_budget_min:
             budget_status = "BELOW_MIN_BUDGET"
-        elif total_tokens > q_cfg.token_budget_max:
-            budget_status = "TRUNCATED_TO_MAX"
         else:
             budget_status = "WITHIN_BUDGET"
 
@@ -306,10 +331,10 @@ def build_qualitative_dossiers(
                 has_investor_ppt=bundle.coverage.has_investor_ppt,
                 has_credit_rating=bundle.coverage.has_credit_rating,
                 budget_status=budget_status,
-                fact_sheet_tokens=fact_tokens,
+                fact_sheet_tokens=blinded_fact_tokens,
                 dossier_tokens=dossier_tokens,
                 total_tokens=total_tokens,
-                was_truncated=extracted.was_truncated,
+                was_truncated=was_truncated,
                 anonymized=do_anonymize,
                 leak_count=len(leaks),
                 leaks=",".join(leaks),

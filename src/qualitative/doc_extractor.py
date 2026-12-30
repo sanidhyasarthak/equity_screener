@@ -198,10 +198,17 @@ def extract_text_from_file(path: Path) -> str:
         try:
             import fitz
         except ImportError as exc:
-            raise RuntimeError(
-                "PyMuPDF (fitz) is required to extract PDF documents. "
-                "Install optional qualitative dependencies with: uv sync --extra qualitative"
-            ) from exc
+            try:
+                from docling.document_converter import DocumentConverter
+            except ImportError:
+                raise RuntimeError(
+                    "PyMuPDF (fitz) or Docling is required to extract PDF documents. "
+                    "Install optional qualitative dependencies with: uv sync --extra qualitative"
+                ) from exc
+            converter = DocumentConverter()
+            result = converter.convert(str(path))
+            export_md = getattr(result.document, "export_to_markdown", None)
+            return str(export_md() if callable(export_md) else "")
         chunks: list[str] = []
         with fitz.open(str(path)) as doc:
             for page in doc:

@@ -273,3 +273,24 @@ qualitative:
   quote_fuzzy_threshold: 0.90
   anonymize_entities: true
   include_demerger_queue: true
+  prompts_dir: "config/prompts"
+  tournament_rounds: 5
+  tournament_initial_elo: 1500.0
+  tournament_k_factor: 32.0
+  margin_cycle_crowding_bps: 300.0
+  llm_backend: "mlx"
+  mlx_max_tokens: 2048
+  mlx_temperature: 0.0
+
+portfolio:
+  max_sector_weight_pct: 25.0
+  max_stocks_per_value_chain: 2
+  exit_rank_threshold: 45
+  exit_consecutive_quarters: 2
+  stcg_rate_pct: 20.0
+  ltcg_rate_pct: 12.5
+  ltcg_exemption_inr_lakh: 1.25
+  tax_gate_hold_start_days: 270
+  ltcg_holding_days: 365
+  pledge_spike_threshold_pct: 5.0
+  alert_lookback_days: 30

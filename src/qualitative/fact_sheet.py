@@ -60,6 +60,7 @@ class VerifiedFactSheet(BaseModel):
     basis: str
     valuation_and_dilution: dict[str, Any] = Field(default_factory=dict)
     accounting_and_forensic_flags: dict[str, Any] = Field(default_factory=dict)
+    cycle_and_cashflow_checks: dict[str, Any] = Field(default_factory=dict)
     quant_scores: dict[str, Any] = Field(default_factory=dict)
     disclosure_coverage: dict[str, Any] = Field(default_factory=dict)
     annual_periods: list[VerifiedPeriodSnapshot] = Field(default_factory=list)
@@ -105,6 +106,45 @@ def _split_flags(raw: Any) -> list[str]:
     return []
 
 
+def _compute_cycle_and_cashflow_checks(
+    annual_periods: list[VerifiedPeriodSnapshot],
+    *,
+    crowding_bps_threshold: float = 300.0,
+) -> dict[str, Any]:
+    margins = [p.ebitda_margin_pct for p in annual_periods[-7:] if p.ebitda_margin_pct is not None]
+    latest_margin = margins[-1] if margins else None
+    avg_7y = (sum(margins) / len(margins)) if len(margins) >= 2 else None
+    delta_bps = (
+        round((latest_margin - avg_7y) * 100.0, 1)
+        if latest_margin is not None and avg_7y is not None
+        else None
+    )
+    crowding_flag = delta_bps is not None and delta_bps > crowding_bps_threshold
+
+    cfo_pairs = [
+        (p.cfo_cr, p.ebitda_cr)
+        for p in annual_periods[-3:]
+        if p.cfo_cr is not None and p.ebitda_cr is not None
+    ]
+    cfo_to_ebitda_3y: float | None = None
+    if cfo_pairs:
+        sum_ebitda = sum(eb for _, eb in cfo_pairs)
+        if sum_ebitda > 0.0:
+            cfo_to_ebitda_3y = round(sum(cfo for cfo, _ in cfo_pairs) / sum_ebitda, 3)
+
+    rec_days = [p.receivable_days for p in annual_periods if p.receivable_days is not None]
+    rec_yoy_delta = round(rec_days[-1] - rec_days[-2], 1) if len(rec_days) >= 2 else None
+
+    return {
+        "latest_ebitda_margin_pct": _round_opt(latest_margin),
+        "ebitda_margin_7y_avg_pct": _round_opt(avg_7y),
+        "margin_vs_7y_avg_bps": delta_bps,
+        "margin_cycle_crowding_flag": crowding_flag,
+        "cfo_to_ebitda_3y": cfo_to_ebitda_3y,
+        "receivable_days_yoy_delta": rec_yoy_delta,
+    }
+
+
 def build_verified_fact_sheet(
     metric: QuantMetricRow | dict[str, Any],
     *,
@@ -112,6 +152,7 @@ def build_verified_fact_sheet(
     coverage: DisclosureCoverage | None = None,
     fundamentals: CompanyFundamentals | None = None,
     guard: AccountingGuardResult | None = None,
+    crowding_bps_threshold: float = 300.0,
 ) -> VerifiedFactSheet:
     row = metric.model_dump() if isinstance(metric, QuantMetricRow) else dict(metric)
     is_bfsi = bool(row.get("is_bfsi", False))
@@ -180,14 +221,21 @@ def build_verified_fact_sheet(
     lender_periods: list[VerifiedLenderSnapshot] = []
 
     if guard is not None:
-        annual_periods = [_to_period_snapshot(p) for p in sort_periods(guard.selected_periods)[-5:]]
+        annual_periods = [
+            _to_period_snapshot(p) for p in sort_periods(guard.selected_periods)[-10:]
+        ]
         if guard.ttm_period is not None:
             ttm_snapshot = _to_period_snapshot(guard.ttm_period)
     elif fundamentals is not None:
         raw_periods = fundamentals.consolidated_periods or fundamentals.standalone_periods
-        annual_periods = [_to_period_snapshot(p) for p in sort_periods(raw_periods)[-5:]]
+        annual_periods = [_to_period_snapshot(p) for p in sort_periods(raw_periods)[-10:]]
         if fundamentals.ttm_period is not None:
             ttm_snapshot = _to_period_snapshot(fundamentals.ttm_period)
+
+    cycle_checks = _compute_cycle_and_cashflow_checks(
+        annual_periods,
+        crowding_bps_threshold=crowding_bps_threshold,
+    )
 
     if fundamentals is not None and is_bfsi and fundamentals.lender_periods:
         lender_periods = [
@@ -216,6 +264,7 @@ def build_verified_fact_sheet(
         basis=str(guard.basis if guard is not None else (row.get("basis") or "UNKNOWN")),
         valuation_and_dilution=valuation_and_dilution,
         accounting_and_forensic_flags=flags_block,
+        cycle_and_cashflow_checks=cycle_checks,
         quant_scores=quant_scores,
         disclosure_coverage=coverage_block,
         annual_periods=annual_periods,
