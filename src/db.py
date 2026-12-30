@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING, Any
 import duckdb
 
 if TYPE_CHECKING:
-    from src.ingestion.fundamentals import CompanyFundamentals
     from src.ingestion.universe_builder import UniverseBuildResult
     from src.portfolio.alerts import CorporateAlert
     from src.portfolio.hysteresis import PortfolioPosition
@@ -749,33 +748,6 @@ def load_anonymization_maps(
     return _fetch_dicts(cursor)
 
 
-def save_company_fundamentals(
-    conn: duckdb.DuckDBPyConnection,
-    quarter_id: str,
-    companies: list[CompanyFundamentals],
-) -> None:
-    init_schema(conn)
-    conn.begin()
-    try:
-        conn.execute("DELETE FROM company_fundamentals WHERE quarter_id = ?", [quarter_id])
-        if companies:
-            conn.executemany(
-                """
-                INSERT INTO company_fundamentals (
-                    quarter_id, ticker, fundamentals_json
-                ) VALUES (?, ?, ?)
-                """,
-                [
-                    (quarter_id, comp.ticker.strip().upper(), comp.model_dump_json())
-                    for comp in companies
-                ],
-            )
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
-
-
 def load_company_fundamentals(
     conn: duckdb.DuckDBPyConnection,
     quarter_id: str,
@@ -921,33 +893,6 @@ def load_llm_evaluations(
         params,
     )
     return _fetch_dicts(cursor)
-
-
-def load_rank_history_for_tickers(
-    conn: duckdb.DuckDBPyConnection,
-    tickers: list[str],
-) -> dict[str, list[dict[str, Any]]]:
-    init_schema(conn)
-    clean = sorted({t.strip().upper() for t in tickers if t.strip()})
-    if not clean:
-        return {}
-    placeholders = ", ".join("?" for _ in clean)
-    cursor = conn.execute(
-        f"""
-        SELECT q.quarter_id, q.ticker, q.quant_rank, q.disqualified,
-               q.disqualify_reason, e.final_rank, e.is_finalist, e.pass1_score
-        FROM quant_metrics q
-        LEFT JOIN llm_evaluations e
-          ON q.quarter_id = e.quarter_id AND q.ticker = e.ticker
-        WHERE q.ticker IN ({placeholders})
-        ORDER BY q.ticker ASC, q.quarter_id ASC
-        """,
-        clean,
-    )
-    grouped: dict[str, list[dict[str, Any]]] = {t: [] for t in clean}
-    for row in _fetch_dicts(cursor):
-        grouped[str(row["ticker"]).upper()].append(row)
-    return grouped
 
 
 def save_portfolio_positions(

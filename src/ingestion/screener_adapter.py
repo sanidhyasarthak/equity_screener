@@ -2,19 +2,21 @@ from __future__ import annotations
 
 import csv
 import io
-import re
-from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
 from src.ingestion.fundamentals import (
+    _SECTION_LINE_MAPPINGS,
     AnnualFinancialPeriod,
     CompanyFundamentals,
+    _match_field,
+    _merge_period_lists,
+    _parse_period_end,
+    _period_sort_key,
     synthesize_ttm_period,
 )
-from src.utils import parse_date, parse_float
+from src.utils import parse_float
 
-_MONTH_YEAR_RE = re.compile(r"^([A-Za-z]{3,9})\s+(\d{4})$")
 _SECTION_HEADERS: dict[str, str] = {
     "meta": "meta",
     "summary": "meta",
@@ -32,131 +34,10 @@ _SECTION_HEADERS: dict[str, str] = {
     "shareholding": "shareholding",
     "shareholding pattern": "shareholding",
 }
-_SECTION_LINE_MAPS: dict[str, list[tuple[tuple[str, ...], str]]] = {
-    "profit_loss": [
-        (("sales", "revenue from operations", "revenue"), "revenue"),
-        (("operating profit", "ebitda"), "ebitda"),
-        (("net profit", "profit after tax", "pat"), "pat"),
-        (("diluted eps", "diluted earnings per share"), "diluted_eps"),
-        (("basic eps", "eps in rs", "eps"), "basic_eps"),
-        (("number of equity shares", "equity shares", "basic shares"), "basic_shares"),
-        (("weighted average diluted shares", "diluted shares"), "diluted_shares"),
-    ],
-    "quarters": [
-        (("sales", "revenue from operations", "revenue"), "revenue"),
-        (("operating profit", "ebitda"), "ebitda"),
-        (("net profit", "profit after tax", "pat"), "pat"),
-        (("diluted eps", "diluted earnings per share"), "diluted_eps"),
-        (("basic eps", "eps in rs", "eps"), "basic_eps"),
-        (("number of equity shares", "equity shares", "basic shares"), "basic_shares"),
-        (("weighted average diluted shares", "diluted shares"), "diluted_shares"),
-    ],
-    "balance_sheet": [
-        (("borrowings", "total debt", "debt"), "debt"),
-        (("cash & bank", "cash and cash equivalents", "cash equivalents", "cash"), "cash"),
-        (("equity share capital", "equity capital"), "_equity_capital"),
-        (("reserves",), "_reserves"),
-        (("total equity", "net worth", "shareholders equity"), "equity"),
-        (("gross block", "fixed assets"), "gross_block"),
-        (("cwip", "capital work in progress"), "cwip"),
-        (("trade receivables", "receivables", "debtors"), "receivables"),
-        (("number of equity shares", "equity shares", "basic shares"), "basic_shares"),
-        (("weighted average diluted shares", "diluted shares"), "diluted_shares"),
-    ],
-    "cash_flow": [
-        (
-            (
-                "cash from operating activity",
-                "cash from operations",
-                "operating cash flow",
-                "cfo",
-            ),
-            "cfo",
-        ),
-        (("fixed assets purchased", "capital expenditure", "capex"), "capex"),
-    ],
-    "ratios": [
-        (("debtor days", "receivable days"), "receivable_days"),
-        (("roce %", "roce"), "roce_pct"),
-        (("roe %", "roe"), "roe_pct"),
-    ],
-}
-_REJECT_MONETARY_TOKENS: tuple[str, ...] = (
-    "%",
-    "margin",
-    "growth",
-    "ratio",
-    "days",
-    "turnover",
-    "yield",
-)
-_ALLOWED_SUBSTRING_EXACT: frozenset[str] = frozenset(
-    {
-        "eps in rs",
-        "cash from operating activity",
-        "cash from operations",
-        "revenue from operations",
-        "profit after tax",
-    }
-)
-
-
-def _normalize_label(label: str) -> str:
-    cleaned = re.sub(r"\s*[+-]\s*$", "", label.strip().lower())
-    return re.sub(r"\s+", " ", cleaned).strip()
-
-
-def _parse_screener_period_end(label: str) -> date | None:
-    text = label.strip()
-    if not text or text.upper() == "TTM":
-        return None
-    parsed = parse_date(text)
-    if parsed is not None:
-        return parsed
-    match = _MONTH_YEAR_RE.match(text)
-    if match:
-        try:
-            dt = datetime.strptime(f"{match.group(1)[:3]} {match.group(2)}", "%b %Y")
-            return date(dt.year, dt.month, 28)
-        except ValueError:
-            return None
-    if re.fullmatch(r"FY\d{2,4}", text.upper()):
-        yr_part = text[2:]
-        yr = int(yr_part) + (2000 if len(yr_part) == 2 else 0)
-        return date(yr, 3, 31)
-    return None
-
-
-def _match_line_field(label: str, section: str) -> str | None:
-    mapping = _SECTION_LINE_MAPS.get(section)
-    if not mapping:
-        return None
-    lower = _normalize_label(label)
-    if not lower:
-        return None
-    if section in {"profit_loss", "quarters", "balance_sheet", "cash_flow"} and (
-        any(tok in lower for tok in _REJECT_MONETARY_TOKENS)
-        or (" to " in lower and lower not in _ALLOWED_SUBSTRING_EXACT)
-    ):
-        return None
-    for patterns, field in mapping:
-        if any(pattern == lower for pattern in patterns):
-            return field
-    for patterns, field in mapping:
-        if any(
-            re.search(rf"(?<![a-z0-9]){re.escape(pattern)}(?![a-z0-9])", lower)
-            for pattern in patterns
-        ):
-            return field
-    return None
 
 
 def _period_key(p: AnnualFinancialPeriod) -> tuple[int, str, str]:
-    if p.period_label.strip().upper() == "TTM":
-        return (2, "9999-12-31", p.period_label)
-    if p.period_end is not None:
-        return (0, p.period_end.isoformat(), p.period_label)
-    return (1, p.period_label, p.period_label)
+    return _period_sort_key(p.period_label, p.period_end)
 
 
 def _rows_to_company(
@@ -249,7 +130,8 @@ def _rows_to_company(
                     promoter_holding_pct = non_null[-1]
             continue
 
-        target_field = _match_line_field(first, section)
+        mapping = _SECTION_LINE_MAPPINGS.get(section)
+        target_field = _match_field(first, mapping, section=section) if mapping else None
         if target_field is None:
             continue
 
@@ -265,7 +147,7 @@ def _rows_to_company(
                 continue
             if section == "quarters":
                 bucket = quarter_data.setdefault(
-                    label, {"period_label": label, "period_end": _parse_screener_period_end(label)}
+                    label, {"period_label": label, "period_end": _parse_period_end(label)}
                 )
                 if target_field == "capex":
                     bucket.setdefault(target_field, abs(val))
@@ -278,7 +160,7 @@ def _rows_to_company(
                     ttm_data.setdefault(target_field, val)
             else:
                 bucket = annual_data.setdefault(
-                    label, {"period_label": label, "period_end": _parse_screener_period_end(label)}
+                    label, {"period_label": label, "period_end": _parse_period_end(label)}
                 )
                 if target_field in {"_equity_capital", "_reserves"}:
                     annual_equity_parts.setdefault(label, []).append(val)
@@ -367,30 +249,6 @@ def parse_screener_xlsx(
         return _rows_to_company(rows, ticker, basis_hint=basis_hint)
     finally:
         wb.close()
-
-
-def _merge_period_lists(
-    existing: list[AnnualFinancialPeriod],
-    incoming: list[AnnualFinancialPeriod],
-) -> list[AnnualFinancialPeriod]:
-    if not existing:
-        return sorted(incoming, key=_period_key)
-    if not incoming:
-        return sorted(existing, key=_period_key)
-    merged: dict[str, dict[str, Any]] = {}
-    for period in (*existing, *incoming):
-        key = (
-            period.period_end.isoformat()
-            if period.period_end is not None
-            else period.period_label.strip().upper()
-        )
-        bucket = merged.setdefault(key, period.model_dump())
-        for field, value in period.model_dump().items():
-            if value is not None and bucket.get(field) is None:
-                bucket[field] = value
-    return sorted(
-        (AnnualFinancialPeriod.model_validate(d) for d in merged.values()), key=_period_key
-    )
 
 
 def _merge_screener_companies(

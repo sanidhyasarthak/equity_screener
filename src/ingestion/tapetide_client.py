@@ -5,6 +5,7 @@ import os
 import re
 import statistics
 import time
+from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 from typing import Any, Protocol
@@ -435,13 +436,12 @@ class StubTapetideClient:
         return None
 
 
-class TapetideMCPClient:
-    mode = "mcp"
-
+class _BaseLiveTapetideClient:
     def __init__(
         self,
         config: TapetideConfig,
         *,
+        base_url: str,
         token: str | None = None,
         client: httpx.Client | None = None,
         max_retries: int = 3,
@@ -454,7 +454,7 @@ class TapetideMCPClient:
         self._fixture_dir = Path(config.fixture_dir)
         self._owns_client = client is None
         self._client = client or httpx.Client(
-            base_url=config.mcp_base_url.rstrip("/"),
+            base_url=base_url.rstrip("/"),
             timeout=config.timeout_seconds,
             follow_redirects=True,
         )
@@ -462,29 +462,7 @@ class TapetideMCPClient:
         self._backoff_seconds = max(0.0, backoff_seconds)
         self._use_cache = use_cache
         self._force_refresh = force_refresh
-        self._session_id: str | None = None
-        self._request_id = 0
-        self._initialized = False
         self._last_call_ts = 0.0
-
-    def _read_cache(self, path: Path) -> dict[str, Any] | None:
-        self._ensure_initialized()
-        if not self._use_cache or self._force_refresh or not path.exists():
-            return None
-        try:
-            parsed = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None
-        return parsed if isinstance(parsed, dict) else None
-
-    def _retry_sleep(self, attempt: int, retry_after: str | None = None) -> None:
-        if retry_after:
-            delay = parse_float(retry_after)
-            if delay is not None and delay > 0:
-                time.sleep(min(delay, 30.0))
-                return
-        if self._backoff_seconds > 0:
-            time.sleep(self._backoff_seconds * (2**attempt))
 
     def _require_token(self) -> str:
         if not self._token.strip():
@@ -502,6 +480,117 @@ class TapetideMCPClient:
         if elapsed < interval:
             time.sleep(interval - elapsed)
         self._last_call_ts = time.monotonic()
+
+    def _retry_sleep(self, attempt: int, retry_after: str | None = None) -> None:
+        if retry_after:
+            delay = parse_float(retry_after)
+            if delay is not None and delay > 0:
+                time.sleep(min(delay, 30.0))
+                return
+        if self._backoff_seconds > 0:
+            time.sleep(self._backoff_seconds * (2**attempt))
+
+    def _read_cached_json(self, path: Path) -> dict[str, Any] | None:
+        if not self._use_cache or self._force_refresh or not path.exists():
+            return None
+        try:
+            parsed = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return parsed if isinstance(parsed, dict) else None
+
+    def _write_cache(self, path: Path, payload: dict[str, Any]) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+    def _screen_by_mcap_pages(
+        self,
+        fetch_page: Callable[[int, int], dict[str, Any]],
+        min_rank: int,
+        max_rank: int,
+        page_size: int = 50,
+    ) -> list[TapetideScreenerRow]:
+        collected_nse: list[TapetideScreenerRow] = []
+        seen_symbols: set[str] = set()
+        raw_fetched = 0
+        max_pages = max(2, ((max_rank * 2) // max(1, page_size)) + 3)
+
+        for page in range(1, max_pages + 1):
+            payload = fetch_page(page, page_size)
+            raw_page = payload.get("results") or []
+            if not raw_page:
+                break
+            raw_fetched += len(raw_page)
+            page_rows, total_results = parse_screen_stocks_response(payload, nse_only=True)
+            for row in page_rows:
+                if row.symbol not in seen_symbols:
+                    seen_symbols.add(row.symbol)
+                    collected_nse.append(row)
+            if total_results > 0 and raw_fetched >= total_results:
+                break
+            if len(raw_page) < page_size or len(collected_nse) >= max_rank:
+                break
+
+        if collected_nse and all(r.mcap_rank is not None for r in collected_nse):
+            selected = [
+                r
+                for r in collected_nse
+                if r.mcap_rank is not None and min_rank <= r.mcap_rank <= max_rank
+            ]
+        else:
+            ranked = [
+                r.model_copy(update={"mcap_rank": idx})
+                for idx, r in enumerate(collected_nse, start=1)
+            ]
+            selected = [
+                r for r in ranked if r.mcap_rank is not None and min_rank <= r.mcap_rank <= max_rank
+            ]
+
+        self._write_cache(
+            self._fixture_dir / "screen_stocks.json",
+            {
+                "results": [r.model_dump(mode="json") for r in selected],
+                "total_results": len(selected),
+            },
+        )
+        return selected
+
+    def close(self) -> None:
+        if self._owns_client:
+            self._client.close()
+
+
+class TapetideMCPClient(_BaseLiveTapetideClient):
+    mode = "mcp"
+
+    def __init__(
+        self,
+        config: TapetideConfig,
+        *,
+        token: str | None = None,
+        client: httpx.Client | None = None,
+        max_retries: int = 3,
+        backoff_seconds: float = 0.8,
+        use_cache: bool = True,
+        force_refresh: bool = False,
+    ) -> None:
+        super().__init__(
+            config,
+            base_url=config.mcp_base_url,
+            token=token,
+            client=client,
+            max_retries=max_retries,
+            backoff_seconds=backoff_seconds,
+            use_cache=use_cache,
+            force_refresh=force_refresh,
+        )
+        self._session_id: str | None = None
+        self._request_id = 0
+        self._initialized = False
+
+    def _read_cache(self, path: Path) -> dict[str, Any] | None:
+        self._ensure_initialized()
+        return self._read_cached_json(path)
 
     def _post_rpc(
         self,
@@ -632,71 +721,27 @@ class TapetideMCPClient:
                 return parsed
         raise TapetideError(f"Tapetide tool '{name}' returned non-JSON content")
 
-    def _write_cache(self, path: Path, payload: dict[str, Any]) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(payload), encoding="utf-8")
-
     def screen_by_mcap(
         self,
         min_rank: int,
         max_rank: int,
         page_size: int = 50,
     ) -> list[TapetideScreenerRow]:
-        collected_nse: list[TapetideScreenerRow] = []
-        seen_symbols: set[str] = set()
-        raw_fetched = 0
-        max_pages = max(2, ((max_rank * 2) // max(1, page_size)) + 3)
-
-        for page in range(1, max_pages + 1):
-            payload = self.call_tool(
+        return self._screen_by_mcap_pages(
+            lambda page, limit: self.call_tool(
                 "screen_stocks",
                 {
                     "query": "Market Capitalization > 0",
                     "sort": "Market Capitalization",
                     "order": "desc",
-                    "limit": page_size,
+                    "limit": limit,
                     "page": page,
                 },
-            )
-            raw_page = payload.get("results") or []
-            if not raw_page:
-                break
-            raw_fetched += len(raw_page)
-            page_rows, total_results = parse_screen_stocks_response(payload, nse_only=True)
-            for row in page_rows:
-                if row.symbol not in seen_symbols:
-                    seen_symbols.add(row.symbol)
-                    collected_nse.append(row)
-            if total_results > 0 and raw_fetched >= total_results:
-                break
-            if len(raw_page) < page_size:
-                break
-            if len(collected_nse) >= max_rank:
-                break
-
-        if collected_nse and all(r.mcap_rank is not None for r in collected_nse):
-            selected = [
-                r
-                for r in collected_nse
-                if r.mcap_rank is not None and min_rank <= r.mcap_rank <= max_rank
-            ]
-        else:
-            ranked = [
-                r.model_copy(update={"mcap_rank": idx})
-                for idx, r in enumerate(collected_nse, start=1)
-            ]
-            selected = [
-                r for r in ranked if r.mcap_rank is not None and min_rank <= r.mcap_rank <= max_rank
-            ]
-
-        self._write_cache(
-            self._fixture_dir / "screen_stocks.json",
-            {
-                "results": [r.model_dump(mode="json") for r in selected],
-                "total_results": len(selected),
-            },
+            ),
+            min_rank,
+            max_rank,
+            page_size=page_size,
         )
-        return selected
 
     def get_stock_metadata(self, ticker: str) -> TapetideStockMetadata | None:
         symbol = ticker.strip().upper()
@@ -857,12 +902,8 @@ class TapetideMCPClient:
         self._write_cache(cache_path, payload)
         return payload
 
-    def close(self) -> None:
-        if self._owns_client:
-            self._client.close()
 
-
-class TapetideRESTClient:
+class TapetideRESTClient(_BaseLiveTapetideClient):
     mode = "rest"
 
     def __init__(
@@ -876,60 +917,20 @@ class TapetideRESTClient:
         use_cache: bool = True,
         force_refresh: bool = False,
     ) -> None:
-        self._config = config
-        self._token = token if token is not None else os.environ.get(config.token_env, "")
-        self._fixture_dir = Path(config.fixture_dir)
-        self._owns_client = client is None
-        self._client = client or httpx.Client(
-            base_url=config.rest_base_url.rstrip("/"),
-            timeout=config.timeout_seconds,
-            follow_redirects=True,
+        super().__init__(
+            config,
+            base_url=config.rest_base_url,
+            token=token,
+            client=client,
+            max_retries=max_retries,
+            backoff_seconds=backoff_seconds,
+            use_cache=use_cache,
+            force_refresh=force_refresh,
         )
-        self._max_retries = max(1, max_retries)
-        self._backoff_seconds = max(0.0, backoff_seconds)
-        self._use_cache = use_cache
-        self._force_refresh = force_refresh
-        self._last_call_ts = 0.0
-
-    def _require_token(self) -> str:
-        if not self._token.strip():
-            raise TapetideSubscriptionRequiredError(
-                f"Environment variable {self._config.token_env} is not set. "
-                "Provide a Tapetide Pro+ bearer token or keep tapetide.mode='stub'."
-            )
-        return self._token.strip()
-
-    def _throttle(self) -> None:
-        interval = self._config.rate_limit_seconds
-        if interval <= 0:
-            return
-        elapsed = time.monotonic() - self._last_call_ts
-        if elapsed < interval:
-            time.sleep(interval - elapsed)
-        self._last_call_ts = time.monotonic()
-
-    def _retry_sleep(self, attempt: int, retry_after: str | None = None) -> None:
-        if retry_after:
-            delay = parse_float(retry_after)
-            if delay is not None and delay > 0:
-                time.sleep(min(delay, 30.0))
-                return
-        if self._backoff_seconds > 0:
-            time.sleep(self._backoff_seconds * (2**attempt))
 
     def _read_cache(self, path: Path) -> dict[str, Any] | None:
         self._require_token()
-        if not self._use_cache or self._force_refresh or not path.exists():
-            return None
-        try:
-            parsed = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None
-        return parsed if isinstance(parsed, dict) else None
-
-    def _write_cache(self, path: Path, payload: dict[str, Any]) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(payload), encoding="utf-8")
+        return self._read_cached_json(path)
 
     def _get(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         token = self._require_token()
@@ -982,61 +983,21 @@ class TapetideRESTClient:
         max_rank: int,
         page_size: int = 50,
     ) -> list[TapetideScreenerRow]:
-        collected_nse: list[TapetideScreenerRow] = []
-        seen_symbols: set[str] = set()
-        raw_fetched = 0
-        max_pages = max(2, ((max_rank * 2) // max(1, page_size)) + 3)
-
-        for page in range(1, max_pages + 1):
-            payload = self._get(
+        return self._screen_by_mcap_pages(
+            lambda page, limit: self._get(
                 "/v1/screener",
                 params={
                     "query": "Market Capitalization > 0",
                     "sort": "Market Capitalization",
                     "order": "desc",
-                    "limit": page_size,
+                    "limit": limit,
                     "page": page,
                 },
-            )
-            raw_page = payload.get("results") or []
-            if not raw_page:
-                break
-            raw_fetched += len(raw_page)
-            page_rows, total_results = parse_screen_stocks_response(payload, nse_only=True)
-            for row in page_rows:
-                if row.symbol not in seen_symbols:
-                    seen_symbols.add(row.symbol)
-                    collected_nse.append(row)
-            if total_results > 0 and raw_fetched >= total_results:
-                break
-            if len(raw_page) < page_size:
-                break
-            if len(collected_nse) >= max_rank:
-                break
-
-        if collected_nse and all(r.mcap_rank is not None for r in collected_nse):
-            selected = [
-                r
-                for r in collected_nse
-                if r.mcap_rank is not None and min_rank <= r.mcap_rank <= max_rank
-            ]
-        else:
-            ranked = [
-                r.model_copy(update={"mcap_rank": idx})
-                for idx, r in enumerate(collected_nse, start=1)
-            ]
-            selected = [
-                r for r in ranked if r.mcap_rank is not None and min_rank <= r.mcap_rank <= max_rank
-            ]
-
-        self._write_cache(
-            self._fixture_dir / "screen_stocks.json",
-            {
-                "results": [r.model_dump(mode="json") for r in selected],
-                "total_results": len(selected),
-            },
+            ),
+            min_rank,
+            max_rank,
+            page_size=page_size,
         )
-        return selected
 
     def get_stock_metadata(self, ticker: str) -> TapetideStockMetadata | None:
         symbol = ticker.strip().upper()
@@ -1203,10 +1164,6 @@ class TapetideRESTClient:
         payload = self._get(f"/v1/documents/{quote(document_id, safe='')}")
         self._write_cache(cache_path, payload)
         return payload
-
-    def close(self) -> None:
-        if self._owns_client:
-            self._client.close()
 
 
 def create_tapetide_client(

@@ -13,6 +13,7 @@ from src.config import QualitativeConfig
 from src.qualitative.quote_verifier import (
     CitedClaim,
     SeverityLevel,
+    split_dossier_sections,
     verify_cited_models,
     verify_claims,
 )
@@ -28,7 +29,6 @@ BearRiskCategory = Literal[
 ]
 WinnerChoice = Literal["A", "B", "TIE"]
 
-_DOC_SPLIT_RE = re.compile(r"^\[DOC:\s*([^\]]+)\]\s*$", re.MULTILINE)
 _FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
 
@@ -370,18 +370,10 @@ class MLXLocalLLMBackend:
 
 
 def _split_dossier_blocks(dossier: str) -> list[tuple[str, str]]:
-    matches = list(_DOC_SPLIT_RE.finditer(dossier))
-    if not matches:
+    sections = split_dossier_sections(dossier)
+    if not sections:
         return [("DOSSIER", dossier)]
-    blocks: list[tuple[str, str]] = []
-    for idx, match in enumerate(matches):
-        header = match.group(1).strip()
-        doc_ref = header.split("|", 1)[0].strip()
-        start = match.end()
-        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(dossier)
-        body = dossier[start:end].strip()
-        blocks.append((doc_ref, body))
-    return blocks
+    return [(hdr.split("|", 1)[0].strip() if hdr else "DOSSIER", body) for hdr, body in sections]
 
 
 def _extract_fact_sheet_dict(dossier: str) -> dict[str, Any]:

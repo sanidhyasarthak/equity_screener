@@ -232,34 +232,19 @@ def _match_field(
     return None
 
 
+_PL_LINE_MAPPINGS: list[tuple[tuple[str, ...], str]] = [
+    (("sales", "revenue from operations", "revenue"), "revenue"),
+    (("operating profit", "ebitda"), "ebitda"),
+    (("net profit", "profit after tax", "pat"), "pat"),
+    (("diluted eps", "diluted earnings per share"), "diluted_eps"),
+    (("basic eps", "eps in rs", "eps"), "basic_eps"),
+    (("number of equity shares", "basic shares", "equity shares"), "basic_shares"),
+    (("diluted shares", "weighted average diluted shares"), "diluted_shares"),
+]
 _SECTION_LINE_MAPPINGS: dict[str, list[tuple[tuple[str, ...], str]]] = {
-    "profit_loss": [
-        (("sales", "revenue from operations", "revenue"), "revenue"),
-        (("operating profit", "ebitda"), "ebitda"),
-        (("net profit", "profit after tax", "pat"), "pat"),
-        (("diluted eps", "diluted earnings per share"), "diluted_eps"),
-        (("basic eps", "eps in rs", "eps"), "basic_eps"),
-        (("number of equity shares", "basic shares", "equity shares"), "basic_shares"),
-        (("diluted shares", "weighted average diluted shares"), "diluted_shares"),
-    ],
-    "quarters": [
-        (("sales", "revenue from operations", "revenue"), "revenue"),
-        (("operating profit", "ebitda"), "ebitda"),
-        (("net profit", "profit after tax", "pat"), "pat"),
-        (("diluted eps", "diluted earnings per share"), "diluted_eps"),
-        (("basic eps", "eps in rs", "eps"), "basic_eps"),
-        (("number of equity shares", "basic shares", "equity shares"), "basic_shares"),
-        (("diluted shares", "weighted average diluted shares"), "diluted_shares"),
-    ],
-    "quarterly_results": [
-        (("sales", "revenue from operations", "revenue"), "revenue"),
-        (("operating profit", "ebitda"), "ebitda"),
-        (("net profit", "profit after tax", "pat"), "pat"),
-        (("diluted eps", "diluted earnings per share"), "diluted_eps"),
-        (("basic eps", "eps in rs", "eps"), "basic_eps"),
-        (("number of equity shares", "basic shares", "equity shares"), "basic_shares"),
-        (("diluted shares", "weighted average diluted shares"), "diluted_shares"),
-    ],
+    "profit_loss": _PL_LINE_MAPPINGS,
+    "quarters": _PL_LINE_MAPPINGS,
+    "quarterly_results": _PL_LINE_MAPPINGS,
     "balance_sheet": [
         (("borrowings", "total debt", "debt"), "debt"),
         (("cash & bank", "cash and cash equivalents", "cash equivalents", "cash"), "cash"),
@@ -578,10 +563,6 @@ def _parse_auditor_flags_from_root(root: ET.Element) -> AuditorFlags:
         going_concern_doubt=going_concern,
         notes="; ".join(dict.fromkeys(notes))[:400],
     )
-
-
-def parse_auditor_flags_from_xbrl(xml_text: str) -> AuditorFlags:
-    return _parse_auditor_flags_from_root(_parse_xml_root(xml_text))
 
 
 def _parse_xbrl_contexts(
@@ -1113,20 +1094,12 @@ def _fetch_basis_xbrl_files(
     consolidated: bool,
     force_refresh: bool = False,
 ) -> list[str]:
-    if hasattr(exchange_client, "fetch_financial_xbrl_files"):
-        return exchange_client.fetch_financial_xbrl_files(
-            ticker,
-            cache_dir,
-            consolidated=consolidated,
-            force_refresh=force_refresh,
-        )
-    xml_text = exchange_client.fetch_financial_xbrl(
+    return exchange_client.fetch_financial_xbrl_files(
         ticker,
         cache_dir,
         consolidated=consolidated,
         force_refresh=force_refresh,
     )
-    return [xml_text] if xml_text else []
 
 
 def load_fundamentals_for_universe(

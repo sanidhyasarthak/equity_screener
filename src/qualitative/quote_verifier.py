@@ -61,7 +61,7 @@ def normalize_quote_text(text: str) -> str:
     return _WS_RE.sub(" ", cleaned).strip().lower()
 
 
-def _split_dossier_sections(dossier_markdown: str) -> list[tuple[str, str]]:
+def split_dossier_sections(dossier_markdown: str) -> list[tuple[str, str]]:
     if not dossier_markdown:
         return []
     matches = list(_DOC_HEADER_RE.finditer(dossier_markdown))
@@ -149,7 +149,7 @@ def verify_quote_against_dossier(
     if len(norm_quote) < min_quote_chars or not dossier_markdown:
         return QuoteCheckResult(verified=False, match_score=0.0, match_mode="REJECTED")
 
-    sections = _split_dossier_sections(dossier_markdown)
+    sections = split_dossier_sections(dossier_markdown)
 
     for header, body in sections:
         if raw_quote and raw_quote in body:

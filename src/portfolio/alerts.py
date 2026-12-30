@@ -11,7 +11,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from src.config import PipelineSettings
-from src.db import get_connection, load_portfolio_alerts, save_portfolio_alerts
+from src.db import get_connection, save_portfolio_alerts
 from src.ingestion.exchange_filings import ExchangeFilingsClient, ExchangeFilingsError
 from src.utils import parse_date
 
@@ -373,26 +373,3 @@ def export_portfolio_alerts(result: AlertScanResult, export_dir: Path | str) -> 
     json_path = target_dir / "portfolio_alerts.json"
     json_path.write_text(result.model_dump_json(indent=2), encoding="utf-8")
     return {"alerts_csv": csv_path, "alerts_json": json_path}
-
-
-def load_persisted_alerts_for_tickers(
-    db_path: Path | str,
-    tickers: list[str],
-) -> list[CorporateAlert]:
-    conn = get_connection(db_path)
-    try:
-        rows = load_portfolio_alerts(conn, tickers=tickers)
-    finally:
-        conn.close()
-    return [
-        CorporateAlert(
-            alert_id=str(r["alert_id"]),
-            ticker=str(r["ticker"]).upper(),
-            event_date=parse_date(r.get("event_date")),
-            alert_type=r["alert_type"],
-            severity=r["severity"],
-            headline=str(r.get("headline") or ""),
-            source_url=str(r.get("source_url") or ""),
-        )
-        for r in rows
-    ]

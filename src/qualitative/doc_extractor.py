@@ -7,7 +7,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from src.ingestion.doc_fetcher import FetchedDocument
+from src.ingestion.doc_fetcher import FetchedDocument, _extract_json_doc_text
 
 BudgetStatus = Literal["WITHIN_BUDGET", "BELOW_MIN_BUDGET", "TRUNCATED_TO_MAX"]
 
@@ -155,26 +155,6 @@ def estimate_tokens(text: str) -> int:
     return count
 
 
-def _extract_json_text(payload: Any) -> str:
-    if isinstance(payload, str):
-        return payload
-    if isinstance(payload, dict):
-        for key in ("text", "content", "markdown", "body"):
-            val = payload.get(key)
-            if isinstance(val, str) and val.strip():
-                return val
-        data = payload.get("data")
-        if isinstance(data, dict):
-            return _extract_json_text(data)
-        pages = payload.get("pages")
-        if isinstance(pages, list):
-            parts = [
-                p.get("text", "") if isinstance(p, dict) else str(p) for p in pages if p is not None
-            ]
-            return "\n\n".join(p for p in parts if p.strip())
-    return ""
-
-
 def _table_rows_to_markdown(rows: list[list[Any]]) -> str:
     cleaned_rows = [[str(cell or "").replace("\n", " ").strip() for cell in row] for row in rows]
     cleaned_rows = [r for r in cleaned_rows if any(r)]
@@ -194,7 +174,7 @@ def extract_text_from_file(path: Path) -> str:
         return path.read_text(encoding="utf-8", errors="replace")
     if suffix == ".json":
         payload = json.loads(path.read_text(encoding="utf-8"))
-        return _extract_json_text(payload)
+        return _extract_json_doc_text(payload)
     if suffix == ".pdf":
         try:
             import fitz
@@ -427,7 +407,8 @@ def _truncate_text_to_tokens(text: str, target_tokens: int) -> str:
             used += p_tokens
             continue
         remaining = budget - used
-        if remaining >= 12 and not kept:
+        min_needed = 12 if not kept else 20
+        if remaining >= min_needed:
             sentences = re.split(r"(?<=[.!?])\s+", para)
             sent_kept: list[str] = []
             s_used = 0
@@ -440,23 +421,10 @@ def _truncate_text_to_tokens(text: str, target_tokens: int) -> str:
                     break
             if sent_kept:
                 kept.append(" ".join(sent_kept))
-            else:
+            elif not kept:
                 words = para.split()
                 word_cap = max(1, int(remaining * 0.72))
                 kept.append(" ".join(words[:word_cap]))
-        elif remaining >= 20:
-            sentences = re.split(r"(?<=[.!?])\s+", para)
-            sent_kept = []
-            s_used = 0
-            for sent in sentences:
-                s_tokens = estimate_tokens(sent)
-                if s_used + s_tokens <= remaining:
-                    sent_kept.append(sent)
-                    s_used += s_tokens
-                else:
-                    break
-            if sent_kept:
-                kept.append(" ".join(sent_kept))
         break
 
     if not kept:
