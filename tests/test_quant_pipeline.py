@@ -872,3 +872,176 @@ def test_350_stock_dry_run_scale_and_caps() -> None:
     assert all(count <= settings.quant.sector_feeder_cap for count in bucket_counts.values())
     assert all(not r.is_demerger_queue for r in selected)
     assert any(r.selection_reason == "DEMERGER_SIDE_QUEUE" for r in rows)
+
+
+def test_bfsi_subsector_relative_ranking_and_nse_source_exchange_loading(tmp_path: Path) -> None:
+    from src.ingestion.fundamentals import load_fundamentals_for_universe
+
+    settings = load_settings("config/settings.yaml")
+    banks = [
+        CompanyFundamentals(
+            ticker=f"BNK{i}",
+            sector="Financial Services",
+            value_chain_theme="LENDING_BANKS",
+            is_bfsi=True,
+            cmp=500.0,
+            basic_shares=10_000_000.0,
+            promoter_holding_pct=40.0,
+            promoter_pledge_pct=0.0,
+            lender_periods=[
+                LenderPeriodMetrics(
+                    period_label="FY24",
+                    period_end=date(2024, 3, 31),
+                    gnpa_pct=1.8,
+                    nnpa_pct=0.5,
+                    pcr_pct=75.0,
+                    credit_cost_pct=0.5,
+                    roe_pct=10.0 + i * 2.0,
+                    roa_pct=1.0 + i * 0.2,
+                    nim_pct=3.5 + i * 0.2,
+                    tier1_pct=14.0 + i,
+                    net_worth=1000.0,
+                    pat=120.0 + i * 10.0,
+                )
+            ],
+        )
+        for i in range(3)
+    ]
+    nbfcs = [
+        CompanyFundamentals(
+            ticker=f"NBFC{i}",
+            sector="Financial Services",
+            value_chain_theme="LENDING_NBFC_HFC",
+            is_bfsi=True,
+            cmp=500.0,
+            basic_shares=10_000_000.0,
+            promoter_holding_pct=45.0,
+            promoter_pledge_pct=0.0,
+            lender_periods=[
+                LenderPeriodMetrics(
+                    period_label="FY24",
+                    period_end=date(2024, 3, 31),
+                    gnpa_pct=2.2,
+                    nnpa_pct=0.9,
+                    pcr_pct=65.0,
+                    credit_cost_pct=0.8,
+                    roe_pct=22.0 + i * 2.0,
+                    roa_pct=3.0 + i * 0.2,
+                    nim_pct=7.0 + i * 0.2,
+                    tier1_pct=18.0 + i,
+                    net_worth=1000.0,
+                    pat=220.0 + i * 10.0,
+                )
+            ],
+        )
+        for i in range(3)
+    ]
+    rows = score_fundamentals("FY27_Q3", banks + nbfcs, settings, target_pool_size=10)
+    by_t = {r.ticker: r for r in rows}
+    assert by_t["BNK2"].sector_percentile is not None
+    assert by_t["BNK2"].universe_percentile is not None
+    assert by_t["BNK2"].sector_percentile > by_t["BNK2"].universe_percentile
+    assert by_t["NBFC0"].sector_percentile is not None
+    assert by_t["NBFC0"].universe_percentile is not None
+    assert by_t["NBFC0"].sector_percentile < by_t["NBFC0"].universe_percentile
+
+    consol_xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <xbrli:xbrl xmlns:xbrli="http://www.xbrl.org/2003/instance"
+                xmlns:in-bse-fin="http://www.bseindia.com/xbrl/fin/2020-03-31/in-bse-fin">
+      <xbrli:context id="FY24D">
+        <xbrli:period>
+          <xbrli:startDate>2023-04-01</xbrli:startDate>
+          <xbrli:endDate>2024-03-31</xbrli:endDate>
+        </xbrli:period>
+      </xbrli:context>
+      <xbrli:context id="FY24I">
+        <xbrli:period><xbrli:instant>2024-03-31</xbrli:instant></xbrli:period>
+      </xbrli:context>
+      <in-bse-fin:NatureOfReportStandaloneConsolidated>
+        Consolidated
+      </in-bse-fin:NatureOfReportStandaloneConsolidated>
+      <in-bse-fin:RevenueFromOperations contextRef="FY24D">1500</in-bse-fin:RevenueFromOperations>
+      <in-bse-fin:OperatingProfit contextRef="FY24D">300</in-bse-fin:OperatingProfit>
+      <in-bse-fin:ProfitLossForPeriod contextRef="FY24D">180</in-bse-fin:ProfitLossForPeriod>
+      <in-bse-fin:CashFlowsFromUsedInOperatingActivities contextRef="FY24D">
+        220
+      </in-bse-fin:CashFlowsFromUsedInOperatingActivities>
+      <in-bse-fin:Borrowings contextRef="FY24I">500</in-bse-fin:Borrowings>
+      <in-bse-fin:CashAndCashEquivalents contextRef="FY24I">200</in-bse-fin:CashAndCashEquivalents>
+      <in-bse-fin:TotalShareholdersEquity contextRef="FY24I">
+        900
+      </in-bse-fin:TotalShareholdersEquity>
+    </xbrli:xbrl>
+    """
+    stand_xml = (
+        consol_xml.replace("Consolidated", "Standalone")
+        .replace(">1500<", ">1000<")
+        .replace(">500<", ">200<")
+        .replace(">200<", ">80<")
+    )
+
+    class FakeExchangeClient:
+        def fetch_corporate_actions(
+            self,
+            ticker: str,
+            from_date: date,
+            to_date: date,
+            cache_dir: Path,
+            *,
+            force_refresh: bool = False,
+        ) -> list[dict[str, str]]:
+            return []
+
+        def fetch_announcements(
+            self,
+            ticker: str,
+            from_date: date,
+            to_date: date,
+            cache_dir: Path,
+            *,
+            force_refresh: bool = False,
+        ) -> list[dict[str, str]]:
+            return [
+                {
+                    "an_dt": "2024-03-01",
+                    "desc": "Disclosure of non-disposal undertaking (NDU) on promoter shares",
+                }
+            ]
+
+        def fetch_shareholding_xbrl(
+            self,
+            ticker: str,
+            cache_dir: Path,
+            *,
+            force_refresh: bool = False,
+        ) -> str | None:
+            return None
+
+        def fetch_financial_xbrl_files(
+            self,
+            ticker: str,
+            cache_dir: Path,
+            *,
+            consolidated: bool = True,
+            max_filings: int = 4,
+            force_refresh: bool = False,
+        ) -> list[str]:
+            return [consol_xml if consolidated else stand_xml]
+
+    from typing import cast
+
+    from src.ingestion.exchange_filings import ExchangeFilingsClient
+
+    companies, _notes = load_fundamentals_for_universe(
+        [{"ticker": "NSECO", "sector": "Capital Goods", "is_bfsi": False}],
+        source="nse",
+        as_of_date=date(2024, 6, 1),
+        settings=settings,
+        exchange_client=cast(ExchangeFilingsClient, FakeExchangeClient()),
+        cache_dir=tmp_path,
+    )
+    scored = score_fundamentals("FY27_Q3", companies, settings, target_pool_size=10)
+    assert len(scored) == 1
+    assert scored[0].basis == "CONSOLIDATED"
+    assert scored[0].subsidiary_divergence_flag is True
+    assert scored[0].ndu_encumbrance_flag is True

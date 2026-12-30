@@ -4,6 +4,8 @@ import json
 from datetime import date
 from pathlib import Path
 
+import pytest
+
 from src.config import load_settings
 from src.ingestion.fundamentals import CompanyFundamentals, load_fundamentals_for_universe
 from src.quant.pipeline import score_fundamentals
@@ -113,9 +115,21 @@ def test_graveyard_raw_filing_parser_gate() -> None:
     )
     by_comp = {c.ticker: c for c in companies}
     assert set(by_comp) == {"ASTRAL", "DIVISLAB"}
-    assert by_comp["ASTRAL"].consolidated_periods[-1].revenue == 5640.0
+    astral_fy24 = by_comp["ASTRAL"].consolidated_periods[-1]
+    assert astral_fy24.revenue == pytest.approx(5640.0)
+    assert astral_fy24.cfo == pytest.approx(742.0)
+    assert astral_fy24.capex == pytest.approx(385.0)
+    assert astral_fy24.debt == pytest.approx(110.0)
+    assert astral_fy24.cash == pytest.approx(610.0)
+    divi_fy24 = by_comp["DIVISLAB"].consolidated_periods[-1]
+    assert divi_fy24.cfo == pytest.approx(1590.0)
+    assert divi_fy24.capex == pytest.approx(1040.0)
+    assert divi_fy24.cash == pytest.approx(3980.0)
+    assert divi_fy24.gross_block == pytest.approx(5320.0)
+    assert divi_fy24.debt == pytest.approx(0.0)
+    assert divi_fy24.receivable_days == pytest.approx(89.0)
     assert by_comp["DIVISLAB"].ttm_period is not None
-    assert by_comp["DIVISLAB"].ttm_period.revenue == 8420.0
+    assert by_comp["DIVISLAB"].ttm_period.revenue == pytest.approx(8420.0)
 
     from src.ingestion.corp_actions import (
         load_corp_actions_for_universe,
@@ -157,8 +171,218 @@ def test_graveyard_raw_filing_parser_gate() -> None:
     assert by_t["ASTRAL"].disqualified is False
     assert by_t["DIVISLAB"].disqualified is False
     assert by_t["DIVISLAB"].cwip_roce_exempt is True
+    assert by_t["DIVISLAB"].cwip_to_gross_block == pytest.approx(1180.0 / 5320.0)
+    assert by_t["DIVISLAB"].data_coverage_flags == ""
     assert by_t["SINTEX"].disqualified is True
     assert by_t["SINTEX"].is_demerger_queue is True
     assert by_t["SINTEX"].governance_dilution_flag is True
     assert by_t["VAKRANGEE"].disqualified is True
     assert "AUDITOR_QUALIFICATION_OR_RESIGNATION" in by_t["VAKRANGEE"].disqualify_reason
+
+
+def test_ind_as_xbrl_rollups_segment_filter_and_screener_dual_basis(tmp_path: Path) -> None:
+    from src.ingestion.fundamentals import parse_financial_xbrl_periods
+
+    indas_xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <xbrli:xbrl
+        xmlns:xbrli="http://www.xbrl.org/2003/instance"
+        xmlns:xbrldi="http://xbrl.org/2006/xbrldi"
+        xmlns:iso4217="http://www.xbrl.org/2003/iso4217"
+        xmlns:in-bse-fin="http://www.bseindia.com/xbrl/fin/2020-03-31/in-bse-fin">
+      <xbrli:context id="FY24D">
+        <xbrli:entity>
+          <xbrli:identifier scheme="http://www.bseindia.com">INDASCO</xbrli:identifier>
+          <xbrli:segment>
+            <xbrldi:explicitMember dimension="in-bse-fin:ConsolidatedOrStandaloneAxis">
+              in-bse-fin:ConsolidatedMember
+            </xbrldi:explicitMember>
+          </xbrli:segment>
+        </xbrli:entity>
+        <xbrli:period>
+          <xbrli:startDate>2023-04-01</xbrli:startDate>
+          <xbrli:endDate>2024-03-31</xbrli:endDate>
+        </xbrli:period>
+      </xbrli:context>
+      <xbrli:context id="FY24SegD">
+        <xbrli:entity>
+          <xbrli:identifier scheme="http://www.bseindia.com">INDASCO</xbrli:identifier>
+          <xbrli:segment>
+            <xbrldi:explicitMember dimension="in-bse-fin:ConsolidatedOrStandaloneAxis">
+              in-bse-fin:ConsolidatedMember
+            </xbrldi:explicitMember>
+            <xbrldi:explicitMember dimension="in-bse-fin:SegmentAxis">
+              in-bse-fin:ExportsSegmentMember
+            </xbrldi:explicitMember>
+          </xbrli:segment>
+        </xbrli:entity>
+        <xbrli:period>
+          <xbrli:startDate>2023-04-01</xbrli:startDate>
+          <xbrli:endDate>2024-03-31</xbrli:endDate>
+        </xbrli:period>
+      </xbrli:context>
+      <xbrli:context id="FY24I">
+        <xbrli:period><xbrli:instant>2024-03-31</xbrli:instant></xbrli:period>
+      </xbrli:context>
+      <xbrli:unit id="INR"><xbrli:measure>iso4217:INR</xbrli:measure></xbrli:unit>
+      <in-bse-fin:LevelOfRoundingUsedInFinancialStatements>
+        Lakhs
+      </in-bse-fin:LevelOfRoundingUsedInFinancialStatements>
+      <in-bse-fin:RevenueFromOperations contextRef="FY24D" unitRef="INR" decimals="-5">
+        15000000000
+      </in-bse-fin:RevenueFromOperations>
+      <in-bse-fin:RevenueFromOperations contextRef="FY24SegD" unitRef="INR" decimals="-5">
+        2000000000
+      </in-bse-fin:RevenueFromOperations>
+      <in-bse-fin:ProfitBeforeTax contextRef="FY24D" unitRef="INR" decimals="-5">
+        2000000000
+      </in-bse-fin:ProfitBeforeTax>
+      <in-bse-fin:FinanceCosts contextRef="FY24D" unitRef="INR" decimals="-5">
+        300000000
+      </in-bse-fin:FinanceCosts>
+      <in-bse-fin:DepreciationDepletionAndAmortisationExpense
+          contextRef="FY24D" unitRef="INR" decimals="-5">
+        500000000
+      </in-bse-fin:DepreciationDepletionAndAmortisationExpense>
+      <in-bse-fin:BorrowingsNoncurrent contextRef="FY24I" unitRef="INR" decimals="-5">
+        1200000000
+      </in-bse-fin:BorrowingsNoncurrent>
+      <in-bse-fin:BorrowingsCurrent contextRef="FY24I" unitRef="INR" decimals="-5">
+        400000000
+      </in-bse-fin:BorrowingsCurrent>
+      <in-bse-fin:EquityShareCapital contextRef="FY24I" unitRef="INR" decimals="-5">
+        500000000
+      </in-bse-fin:EquityShareCapital>
+      <in-bse-fin:OtherEquity contextRef="FY24I" unitRef="INR" decimals="-5">
+        7500000000
+      </in-bse-fin:OtherEquity>
+    </xbrli:xbrl>
+    """
+    annual, _quarterly, basis, _flags = parse_financial_xbrl_periods(indas_xml, ticker="INDASCO")
+    assert basis == "CONSOLIDATED"
+    assert len(annual) == 1
+    assert annual[0].revenue == pytest.approx(1500.0)
+    assert annual[0].ebitda == pytest.approx(280.0)
+    assert annual[0].debt == pytest.approx(160.0)
+    assert annual[0].equity == pytest.approx(800.0)
+
+    screener_dir = tmp_path / "screener"
+    ann_dir = tmp_path / "announcements"
+    screener_dir.mkdir(parents=True)
+    ann_dir.mkdir(parents=True)
+
+    (screener_dir / "MERGCO_CONSOLIDATED.csv").write_text(
+        "\n".join(
+            [
+                "META",
+                "Symbol,MERGCO",
+                "Sector,Capital Goods",
+                "Current Price,500",
+                "No. of Equity Shares,10000000",
+                "Promoter Holding,55.0",
+                "Pledged Percentage,0.0",
+                "",
+                "PROFIT & LOSS",
+                "Report Date,Mar 2023,Mar 2024",
+                "Sales +,1000,1200",
+                "Sales Growth %,12,20",
+                "Operating Profit,200,240",
+                "Operating Profit Margin,20,20",
+                "Net Profit,120,150",
+                "",
+                "BALANCE SHEET",
+                "Report Date,Mar 2023,Mar 2024",
+                "Borrowings,400,500",
+                "Cash & Bank,200,300",
+                "Equity Share Capital,10,10",
+                "Reserves,790,990",
+                "Gross Block,800,900",
+                "CWIP,50,60",
+                "Debtors,140,160",
+                "",
+                "CASH FLOW",
+                "Report Date,Mar 2023,Mar 2024",
+                "Cash from Operating Activity,170,210",
+                "Cash from Investing Activity,-90,-110",
+                "Fixed Assets Purchased,80,100",
+                "",
+                "RATIOS",
+                "Report Date,Mar 2023,Mar 2024",
+                "Debtor Days,51,49",
+                "ROCE %,22,24",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (screener_dir / "MERGCO_STANDALONE.csv").write_text(
+        "\n".join(
+            [
+                "META",
+                "Symbol,MERGCO",
+                "",
+                "PROFIT & LOSS",
+                "Report Date,Mar 2023,Mar 2024",
+                "Sales,800,950",
+                "Operating Profit,160,190",
+                "Net Profit,100,120",
+                "",
+                "BALANCE SHEET",
+                "Report Date,Mar 2023,Mar 2024",
+                "Borrowings,200,200",
+                "Cash & Bank,100,120",
+                "Equity Share Capital,10,10",
+                "Reserves,690,790",
+                "Gross Block,600,650",
+                "Debtors,110,120",
+                "",
+                "CASH FLOW",
+                "Report Date,Mar 2023,Mar 2024",
+                "Cash from Operating Activity,140,165",
+                "Fixed Assets Purchased,50,60",
+                "",
+                "RATIOS",
+                "Report Date,Mar 2023,Mar 2024",
+                "Debtor Days,50,46",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (ann_dir / "MERGCO.json").write_text(
+        json.dumps(
+            [
+                {
+                    "an_dt": "2024-02-10",
+                    "desc": "Disclosure of non-disposal undertaking (NDU) on promoter shares",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    settings = load_settings("config/settings.yaml")
+    companies, _notes = load_fundamentals_for_universe(
+        [{"ticker": "MERGCO", "sector": "Capital Goods", "is_bfsi": False}],
+        source="local",
+        as_of_date=date(2024, 6, 1),
+        settings=settings,
+        local_dir=tmp_path,
+    )
+    assert len(companies) == 1
+    comp = companies[0]
+    p24 = comp.consolidated_periods[-1]
+    assert p24.revenue == pytest.approx(1200.0)
+    assert p24.ebitda == pytest.approx(240.0)
+    assert p24.debt == pytest.approx(500.0)
+    assert p24.cash == pytest.approx(300.0)
+    assert p24.gross_block == pytest.approx(900.0)
+    assert p24.receivables == pytest.approx(160.0)
+    assert p24.cfo == pytest.approx(210.0)
+    assert p24.capex == pytest.approx(100.0)
+    assert p24.receivable_days == pytest.approx(49.0)
+    assert len(comp.standalone_periods) == 2
+
+    rows = score_fundamentals("DUAL_BASIS_GATE", companies, settings, target_pool_size=10)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.subsidiary_divergence_flag is True
+    assert row.ndu_encumbrance_flag is True
+    assert row.data_coverage_flags == ""

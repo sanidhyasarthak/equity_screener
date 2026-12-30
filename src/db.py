@@ -74,6 +74,7 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         pending_dilution_pct DOUBLE,
         equity_raises_3y INTEGER,
         governance_dilution_flag BOOLEAN,
+        ndu_encumbrance_flag BOOLEAN,
         subsidiary_divergence_flag BOOLEAN,
         debt_divergence_pct DOUBLE,
         cash_divergence_pct DOUBLE,
@@ -100,6 +101,7 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
     "ALTER TABLE pipeline_runs ADD COLUMN IF NOT EXISTS frozen_until_quarter VARCHAR",
     "ALTER TABLE quant_metrics ADD COLUMN IF NOT EXISTS data_coverage_flags VARCHAR",
     "ALTER TABLE quant_metrics ADD COLUMN IF NOT EXISTS side_queue_rank INTEGER",
+    "ALTER TABLE quant_metrics ADD COLUMN IF NOT EXISTS ndu_encumbrance_flag BOOLEAN",
 )
 
 
@@ -336,16 +338,16 @@ def save_quant_result(conn: duckdb.DuckDBPyConnection, result: QuantBuildResult)
                     quarter_id, ticker, is_bfsi, is_demerger_queue, in_portfolio,
                     sector, value_chain_theme, basis, fully_diluted_mcap,
                     pending_dilution_pct, equity_raises_3y, governance_dilution_flag,
-                    subsidiary_divergence_flag, debt_divergence_pct, cash_divergence_pct,
-                    cwip_to_gross_block, cwip_roce_exempt, disqualified, disqualify_reason,
-                    data_coverage_flags, quality_score, growth_score, valuation_score,
-                    reinvestment_score, universe_percentile, sector_percentile,
-                    blended_rank_score, quant_rank, side_queue_rank,
+                    ndu_encumbrance_flag, subsidiary_divergence_flag, debt_divergence_pct,
+                    cash_divergence_pct, cwip_to_gross_block, cwip_roce_exempt,
+                    disqualified, disqualify_reason, data_coverage_flags, quality_score,
+                    growth_score, valuation_score, reinvestment_score, universe_percentile,
+                    sector_percentile, blended_rank_score, quant_rank, side_queue_rank,
                     selected_for_shortlist, selection_reason
                 ) VALUES (
                     ?, ?, ?, ?, ?,
                     ?, ?, ?, ?,
-                    ?, ?, ?,
+                    ?, ?, ?, ?,
                     ?, ?, ?,
                     ?, ?, ?, ?,
                     ?, ?, ?, ?,
@@ -368,6 +370,7 @@ def save_quant_result(conn: duckdb.DuckDBPyConnection, result: QuantBuildResult)
                         m.pending_dilution_pct,
                         m.equity_raises_3y,
                         m.governance_dilution_flag,
+                        m.ndu_encumbrance_flag,
                         m.subsidiary_divergence_flag,
                         m.debt_divergence_pct,
                         m.cash_divergence_pct,
@@ -447,11 +450,11 @@ def load_quant_metrics(
         SELECT quarter_id, ticker, is_bfsi, is_demerger_queue, in_portfolio,
                sector, value_chain_theme, basis, fully_diluted_mcap,
                pending_dilution_pct, equity_raises_3y, governance_dilution_flag,
-               subsidiary_divergence_flag, debt_divergence_pct, cash_divergence_pct,
-               cwip_to_gross_block, cwip_roce_exempt, disqualified, disqualify_reason,
-               data_coverage_flags, quality_score, growth_score, valuation_score,
-               reinvestment_score, universe_percentile, sector_percentile,
-               blended_rank_score, quant_rank, side_queue_rank,
+               ndu_encumbrance_flag, subsidiary_divergence_flag, debt_divergence_pct,
+               cash_divergence_pct, cwip_to_gross_block, cwip_roce_exempt,
+               disqualified, disqualify_reason, data_coverage_flags, quality_score,
+               growth_score, valuation_score, reinvestment_score, universe_percentile,
+               sector_percentile, blended_rank_score, quant_rank, side_queue_rank,
                selected_for_shortlist, selection_reason
         FROM quant_metrics
         {where_clause}

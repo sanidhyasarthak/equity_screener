@@ -28,6 +28,7 @@ class AccountingGuardResult(BaseModel):
     fully_diluted_mcap: float | None = None
     equity_raises_3y: int = 0
     governance_dilution_flag: bool = False
+    ndu_encumbrance_flag: bool = False
     cwip_to_gross_block: float | None = None
     cwip_roce_exempt: bool = False
     is_demerger_queue: bool = False
@@ -120,8 +121,8 @@ def evaluate_accounting_guards(
             debt_div = _compute_divergence_pct(c_pair.debt, s_pair.debt)
             cash_div = _compute_divergence_pct(c_pair.cash, s_pair.cash)
             threshold = cfg.subsidiary_divergence_threshold_pct
-            if (debt_div is not None and debt_div > threshold) or (
-                cash_div is not None and cash_div > threshold
+            if (debt_div is not None and debt_div >= threshold) or (
+                cash_div is not None and cash_div >= threshold
             ):
                 sub_div_flag = True
                 flags.append("SUBSIDIARY_DIVERGENCE")
@@ -190,6 +191,10 @@ def evaluate_accounting_guards(
     if gov_dilution_flag:
         flags.append("GOVERNANCE_DILUTION_CHECK")
 
+    ndu_flag = bool(company.has_ndu_encumbrance)
+    if ndu_flag:
+        flags.append("NDU_ENCUMBRANCE_CHECK")
+
     cwip_to_gb: float | None = None
     cwip_exempt = False
     if (
@@ -221,6 +226,7 @@ def evaluate_accounting_guards(
         fully_diluted_mcap=fully_diluted_mcap,
         equity_raises_3y=company.equity_raises_3y,
         governance_dilution_flag=gov_dilution_flag,
+        ndu_encumbrance_flag=ndu_flag,
         cwip_to_gross_block=cwip_to_gb,
         cwip_roce_exempt=cwip_exempt,
         is_demerger_queue=company.is_demerger_queue,
