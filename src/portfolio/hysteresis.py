@@ -3,7 +3,7 @@ from __future__ import annotations
 import csv
 import json
 from collections import Counter
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
@@ -47,6 +47,7 @@ class PortfolioPosition(BaseModel):
     unrealized_gain_cr: float = 0.0
     consecutive_low_rank_quarters: int = 0
     status: Literal["ACTIVE", "EXITED"] = "ACTIVE"
+    last_evaluated_quarter: str = ""
 
 
 class TaxGateAssessment(BaseModel):
@@ -288,10 +289,24 @@ def evaluate_portfolio_hysteresis(
             hard_thesis_break=hard_break,
         )
 
-        low_rank_now = (not is_finalist) and (
-            q_rank is None or int(q_rank) > p_cfg.exit_rank_threshold
+        is_surviving_demerger = bool(
+            q_row and q_row.get("is_demerger_queue") and not q_row.get("disqualified")
         )
-        new_streak = (pos.consecutive_low_rank_quarters + 1) if low_rank_now else 0
+        low_rank_now = (
+            (not is_finalist)
+            and (not is_surviving_demerger)
+            and (q_rank is None or int(q_rank) > p_cfg.exit_rank_threshold)
+        )
+        same_quarter_rerun = (
+            bool(pos.last_evaluated_quarter)
+            and pos.last_evaluated_quarter.strip().upper() == quarter_id.strip().upper()
+        )
+        if not low_rank_now:
+            new_streak = 0
+        elif same_quarter_rerun:
+            new_streak = max(1, pos.consecutive_low_rank_quarters)
+        else:
+            new_streak = pos.consecutive_low_rank_quarters + 1
 
         if hard_break:
             action: HysteresisAction = "EXIT_HARD_THESIS_BREAK"
@@ -304,6 +319,7 @@ def evaluate_portfolio_hysteresis(
                     "value_chain_theme": theme,
                     "consecutive_low_rank_quarters": new_streak,
                     "status": "EXITED",
+                    "last_evaluated_quarter": quarter_id,
                 }
             )
         elif new_streak >= p_cfg.exit_consecutive_quarters:
@@ -320,6 +336,7 @@ def evaluate_portfolio_hysteresis(
                         "sector": sector,
                         "value_chain_theme": theme,
                         "consecutive_low_rank_quarters": new_streak,
+                        "last_evaluated_quarter": quarter_id,
                     }
                 )
                 retained_positions.append(new_pos)
@@ -335,6 +352,7 @@ def evaluate_portfolio_hysteresis(
                         "value_chain_theme": theme,
                         "consecutive_low_rank_quarters": new_streak,
                         "status": "EXITED",
+                        "last_evaluated_quarter": quarter_id,
                     }
                 )
         elif new_streak == 1:
@@ -348,6 +366,7 @@ def evaluate_portfolio_hysteresis(
                     "sector": sector,
                     "value_chain_theme": theme,
                     "consecutive_low_rank_quarters": new_streak,
+                    "last_evaluated_quarter": quarter_id,
                 }
             )
             retained_positions.append(new_pos)
@@ -359,6 +378,7 @@ def evaluate_portfolio_hysteresis(
                     "sector": sector,
                     "value_chain_theme": theme,
                     "consecutive_low_rank_quarters": 0,
+                    "last_evaluated_quarter": quarter_id,
                 }
             )
             retained_positions.append(new_pos)
@@ -536,30 +556,49 @@ def run_portfolio_hysteresis_review(
     finally:
         conn.close()
 
-    db_streak_by_ticker = {
-        str(r["ticker"]).upper(): int(r.get("consecutive_low_rank_quarters") or 0)
-        for r in db_pos_rows
-    }
+    db_by_ticker = {str(r["ticker"]).upper(): r for r in db_pos_rows}
     if positions_file is not None and positions_file.exists():
         positions = load_positions_file(positions_file)
-        has_streak_col = False
+        explicit_streak_tickers: set[str] = set()
+        explicit_quarter_tickers: set[str] = set()
         if positions_file.suffix.lower() == ".csv":
             with positions_file.open(encoding="utf-8-sig", newline="") as fh:
                 header_row = next(csv.reader(fh), [])
-            has_streak_col = any(
-                c.strip().lower() == "consecutive_low_rank_quarters" for c in header_row
-            )
-        if not has_streak_col:
-            positions = [
-                p.model_copy(
-                    update={
-                        "consecutive_low_rank_quarters": db_streak_by_ticker.get(
-                            p.ticker.upper(), p.consecutive_low_rank_quarters
-                        )
-                    }
-                )
-                for p in positions
-            ]
+            headers_lower = {c.strip().lower() for c in header_row}
+            if "consecutive_low_rank_quarters" in headers_lower:
+                explicit_streak_tickers = {p.ticker.upper() for p in positions}
+            if "last_evaluated_quarter" in headers_lower:
+                explicit_quarter_tickers = {p.ticker.upper() for p in positions}
+        elif positions_file.suffix.lower() == ".json":
+            raw_json = json.loads(positions_file.read_text(encoding="utf-8"))
+            raw_items = raw_json if isinstance(raw_json, list) else raw_json.get("positions", [])
+            for item in raw_items:
+                if not isinstance(item, dict):
+                    continue
+                sym = str(item.get("ticker") or item.get("symbol") or "").strip().upper()
+                if not sym:
+                    continue
+                if "consecutive_low_rank_quarters" in item:
+                    explicit_streak_tickers.add(sym)
+                if "last_evaluated_quarter" in item:
+                    explicit_quarter_tickers.add(sym)
+
+        merged_positions: list[PortfolioPosition] = []
+        for pos in positions:
+            sym = pos.ticker.upper()
+            db_row = db_by_ticker.get(sym)
+            updates: dict[str, Any] = {}
+            if db_row is not None:
+                if sym not in explicit_streak_tickers:
+                    updates["consecutive_low_rank_quarters"] = int(
+                        db_row.get("consecutive_low_rank_quarters") or 0
+                    )
+                if sym not in explicit_quarter_tickers:
+                    updates["last_evaluated_quarter"] = str(
+                        db_row.get("last_evaluated_quarter") or ""
+                    )
+            merged_positions.append(pos.model_copy(update=updates) if updates else pos)
+        positions = merged_positions
     else:
         positions = [
             PortfolioPosition(
@@ -576,22 +615,28 @@ def run_portfolio_hysteresis_review(
                 status="EXITED"
                 if str(r.get("status") or "ACTIVE").upper() == "EXITED"
                 else "ACTIVE",
+                last_evaluated_quarter=str(r.get("last_evaluated_quarter") or ""),
             )
             for r in db_pos_rows
         ]
 
-    alerts = [
-        CorporateAlert(
-            alert_id=str(r["alert_id"]),
-            ticker=str(r["ticker"]).upper(),
-            event_date=parse_date(r.get("event_date")),
-            alert_type=r["alert_type"],
-            severity=r["severity"],
-            headline=str(r.get("headline") or ""),
-            source_url=str(r.get("source_url") or ""),
+    alert_cutoff = effective_date - timedelta(days=max(90, settings.portfolio.alert_lookback_days))
+    alerts: list[CorporateAlert] = []
+    for r in alert_rows:
+        ev_dt = parse_date(r.get("event_date"))
+        if ev_dt is not None and (ev_dt < alert_cutoff or ev_dt > effective_date):
+            continue
+        alerts.append(
+            CorporateAlert(
+                alert_id=str(r["alert_id"]),
+                ticker=str(r["ticker"]).upper(),
+                event_date=ev_dt,
+                alert_type=r["alert_type"],
+                severity=r["severity"],
+                headline=str(r.get("headline") or ""),
+                source_url=str(r.get("source_url") or ""),
+            )
         )
-        for r in alert_rows
-    ]
 
     result = evaluate_portfolio_hysteresis(
         quarter_id=quarter_id,

@@ -324,17 +324,32 @@ def run_swiss_tournament(
 
         for id_a, id_b in pairs:
             played_pairs.add(frozenset((id_a, id_b)))
-            match = run_swapped_match(
-                round_num,
-                id_a,
-                briefs[id_a],
-                id_b,
-                briefs[id_b],
-                backend,
-                prompt_template,
-                max_tokens=min(1024, cfg.mlx_max_tokens),
-                temperature=cfg.mlx_temperature,
-            )
+            try:
+                match = run_swapped_match(
+                    round_num,
+                    id_a,
+                    briefs[id_a],
+                    id_b,
+                    briefs[id_b],
+                    backend,
+                    prompt_template,
+                    max_tokens=min(1024, cfg.mlx_max_tokens),
+                    temperature=cfg.mlx_temperature,
+                )
+            except Exception as exc:
+                match = PairwiseMatchResult(
+                    round_number=round_num,
+                    anon_id_a=id_a,
+                    anon_id_b=id_b,
+                    forward_winner="TIE",
+                    reverse_winner="TIE",
+                    reconciled_winner="TIE",
+                    score_a=0.5,
+                    score_b=0.5,
+                    position_bias_detected=False,
+                    confidence=0.0,
+                    rationale=f"MATCH_ERROR: {str(exc)[:180]}",
+                )
             all_matches.append(match)
 
             st_a = standings_map[id_a]

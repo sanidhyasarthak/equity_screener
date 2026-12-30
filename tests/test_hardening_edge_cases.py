@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import zipfile
@@ -548,3 +549,498 @@ def test_llm_eval_fault_tolerance_resume_and_early_ramp_hysteresis_streak(tmp_pa
     )
     assert review_with_csv.decisions[0].consecutive_low_rank_quarters == 2
     assert review_with_csv.decisions[0].action == "EXIT_RANK_HYSTERESIS"
+
+
+def test_xbrl_skips_h1_9m_durations_and_shp_preserves_promoter_totals() -> None:
+    from src.ingestion.corp_actions import parse_auditor_flags_from_announcements
+
+    xbrl = """<?xml version="1.0" encoding="UTF-8"?>
+    <xbrli:xbrl xmlns:xbrli="http://www.xbrl.org/2003/instance"
+                xmlns:in-bse-fin="http://www.bseindia.com/xbrl/fin/2020-03-31/in-bse-fin">
+        <xbrli:context id="Q3_3M">
+            <xbrli:period>
+                <xbrli:startDate>2025-10-01</xbrli:startDate>
+                <xbrli:endDate>2025-12-31</xbrli:endDate>
+            </xbrli:period>
+        </xbrli:context>
+        <xbrli:context id="H1_6M">
+            <xbrli:period>
+                <xbrli:startDate>2025-04-01</xbrli:startDate>
+                <xbrli:endDate>2025-09-30</xbrli:endDate>
+            </xbrli:period>
+        </xbrli:context>
+        <xbrli:context id="M9_9M">
+            <xbrli:period>
+                <xbrli:startDate>2025-04-01</xbrli:startDate>
+                <xbrli:endDate>2025-12-31</xbrli:endDate>
+            </xbrli:period>
+        </xbrli:context>
+        <xbrli:context id="FY25">
+            <xbrli:period>
+                <xbrli:startDate>2024-04-01</xbrli:startDate>
+                <xbrli:endDate>2025-03-31</xbrli:endDate>
+            </xbrli:period>
+        </xbrli:context>
+        <in-bse-fin:RevenueFromOperations contextRef="Q3_3M">300</in-bse-fin:RevenueFromOperations>
+        <in-bse-fin:RevenueFromOperations contextRef="H1_6M">580</in-bse-fin:RevenueFromOperations>
+        <in-bse-fin:RevenueFromOperations contextRef="M9_9M">880</in-bse-fin:RevenueFromOperations>
+        <in-bse-fin:RevenueFromOperations contextRef="FY25">1200</in-bse-fin:RevenueFromOperations>
+    </xbrli:xbrl>
+    """
+    annual, quarterly, _, _ = parse_financial_xbrl_periods(xbrl, ticker="CUMCO")
+    assert [p.revenue for p in annual] == [1200.0]
+    assert [p.revenue for p in quarterly] == [300.0]
+
+    shp_xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <xbrli:xbrl xmlns:xbrli="http://www.xbrl.org/2003/instance"
+                xmlns:xbrldi="http://xbrl.org/2006/xbrldi">
+        <xbrli:context id="PromoterTotal">
+            <xbrli:scenario>
+                <xbrldi:explicitMember>PromoterAndPromoterGroupMember</xbrldi:explicitMember>
+            </xbrli:scenario>
+        </xbrli:context>
+        <xbrli:context id="ForeignPromoters">
+            <xbrli:scenario>
+                <xbrldi:explicitMember>ForeignPromotersMember</xbrldi:explicitMember>
+            </xbrli:scenario>
+        </xbrli:context>
+        <NumberOfEquityShares>10000000</NumberOfEquityShares>
+        <PromoterHoldingPct contextRef="PromoterTotal">62.5</PromoterHoldingPct>
+        <PromoterPledgePct contextRef="PromoterTotal">28.0</PromoterPledgePct>
+        <PromoterHoldingPct contextRef="ForeignPromoters">0.0</PromoterHoldingPct>
+        <PromoterPledgePct contextRef="ForeignPromoters">0.0</PromoterPledgePct>
+    </xbrli:xbrl>
+    """
+    shp = parse_shareholding_xbrl_xml(shp_xml, ticker="SHPCO")
+    assert shp.promoter_holding_pct == 62.5
+    assert shp.promoter_pledge_pct == 28.0
+    assert shp.is_zero_promoter is False
+
+    _, has_ndu_release = parse_auditor_flags_from_announcements(
+        [{"date": "2026-10-01", "desc": "Release of Non-Disposal Undertaking (NDU) by promoter"}],
+        as_of_date=date(2026, 12, 30),
+    )
+    assert has_ndu_release is False
+
+
+def test_pr_name_preference_insurance_split_and_doc_classifier(tmp_path: Path) -> None:
+    from src.config import load_settings
+    from src.ingestion.doc_fetcher import classify_document_type
+    from src.ingestion.universe_builder import _merge_raw_records, apply_universe_gates
+
+    settings = load_settings("config/settings.yaml")
+    mcap_rows = [
+        {"ticker": "GICRE", "company_name": "GENERAL INS CORP OF INDIA", "mcap_rank": 194},
+        {"ticker": "NIACL", "company_name": "THE NEW INDIA ASSU CO LTD", "mcap_rank": 346},
+        {"ticker": "STARHEALTH", "company_name": "STAR HEALTH & AL INS CO L", "mcap_rank": 249},
+        {"ticker": "PNBHOUSING", "company_name": "PNB HOUSING FIN LTD.", "mcap_rank": 300},
+    ]
+    eq_master = {
+        "GICRE": {
+            "company_name": "General Insurance Corporation of India",
+            "series": "EQ",
+            "listing_date": "25-OCT-2017",
+            "isin": "INE481Y01014",
+        },
+        "NIACL": {
+            "company_name": "The New India Assurance Company Limited",
+            "series": "EQ",
+            "listing_date": "13-NOV-2017",
+            "isin": "INE470Y01017",
+        },
+        "STARHEALTH": {
+            "company_name": "Star Health and Allied Insurance Company Limited",
+            "series": "EQ",
+            "listing_date": "10-DEC-2021",
+            "isin": "INE575P01011",
+        },
+        "PNBHOUSING": {
+            "company_name": "PNB Housing Finance Limited",
+            "series": "EQ",
+            "listing_date": "07-NOV-2016",
+            "isin": "INE572E01012",
+        },
+    }
+    nifty = {t: {"industry": "Financial Services"} for t in eq_master}
+    liq = dict.fromkeys(eq_master, (25.0, 60))
+    raw = _merge_raw_records(mcap_rows, eq_master, nifty, liq, {}, {})
+    survivors, _, _ = apply_universe_gates(raw, settings.universe, "FY27_Q3", date(2026, 12, 30))
+    by_t = {s.ticker: s for s in survivors}
+    assert by_t["GICRE"].value_chain_theme == "INSURANCE"
+    assert by_t["NIACL"].value_chain_theme == "INSURANCE"
+    assert by_t["STARHEALTH"].value_chain_theme == "INSURANCE"
+    assert by_t["PNBHOUSING"].value_chain_theme == "LENDING_NBFC_HFC"
+    assert by_t["GICRE"].company_name == "General Insurance Corporation of India"
+
+    assert classify_document_type("Intimation of Q2 FY27 Earnings Call Schedule") is None
+    assert classify_document_type("Audio Recording of Conference Call for Q2 FY27") is None
+    assert classify_document_type("Q2 FY27 Earnings Call Presentation") == "investor_ppt"
+    assert classify_document_type("Q2 FY27 Earnings Call Transcript") == "concall"
+
+    seen_calls: list[str] = []
+
+    def ann_handler(request: httpx.Request) -> httpx.Response:
+        seen_calls.append(str(request.url))
+        return httpx.Response(200, json=[{"an_dt": "2026-12-10", "desc": "Test"}])
+
+    ef = ExchangeFilingsClient(
+        rate_limit_seconds=0.0,
+        client=httpx.Client(transport=httpx.MockTransport(ann_handler)),
+    )
+    try:
+        ef.fetch_announcements("WINCO", date(2026, 11, 30), date(2026, 12, 30), tmp_path)
+        ef.fetch_announcements("WINCO", date(2023, 12, 30), date(2026, 12, 30), tmp_path)
+        assert len(seen_calls) == 2
+    finally:
+        ef.close()
+
+
+def test_live_company_name_anonymization_partial_ticker_db_and_hysteresis_idempotency(
+    tmp_path: Path,
+) -> None:
+    import sys
+    import types
+
+    from run_quarterly import _load_portfolio_file
+    from src.db import (
+        load_qualitative_dossiers,
+        save_portfolio_alerts,
+        save_universe_result,
+    )
+    from src.ingestion.universe_builder import UniverseBuildResult, UniverseSnapshotRow
+    from src.portfolio.alerts import CorporateAlert
+    from src.qualitative.llm_runner import MLXLocalLLMBackend
+    from src.qualitative.pipeline import build_qualitative_dossiers
+
+    db_path = tmp_path / "live_bugs.duckdb"
+    conn = get_connection(db_path)
+    try:
+        save_universe_result(
+            conn,
+            UniverseBuildResult(
+                quarter_id="FY27_Q3",
+                as_of_date=date(2026, 12, 30),
+                source="local",
+                mcap_basis="LOCAL",
+                total_candidates_in_band=2,
+                survivors=[
+                    UniverseSnapshotRow(
+                        quarter_id="FY27_Q3",
+                        ticker="ASTRAL",
+                        isin="INE006I01046",
+                        company_name="Astral Poly Technik Limited",
+                        mcap_rank=180,
+                        sector="Capital Goods",
+                        value_chain_theme="BUILDING_MATERIALS_REALTY",
+                        is_bfsi=False,
+                    ),
+                    UniverseSnapshotRow(
+                        quarter_id="FY27_Q3",
+                        ticker="COFORGE",
+                        isin="INE591G01017",
+                        company_name="Coforge Limited",
+                        mcap_rank=190,
+                        sector="IT",
+                        value_chain_theme="IT_SERVICES",
+                        is_bfsi=False,
+                    ),
+                ],
+                exclusions=[],
+            ),
+        )
+        save_quant_result(
+            conn,
+            QuantBuildResult(
+                quarter_id="FY27_Q3",
+                as_of_date=date(2026, 12, 30),
+                source="local",
+                evaluated_count=2,
+                metrics=[
+                    QuantMetricRow(
+                        quarter_id="FY27_Q3",
+                        ticker="ASTRAL",
+                        is_bfsi=False,
+                        is_demerger_queue=False,
+                        in_portfolio=False,
+                        sector="Capital Goods",
+                        value_chain_theme="BUILDING_MATERIALS_REALTY",
+                        basis="CONSOLIDATED",
+                        quant_rank=1,
+                        selected_for_shortlist=True,
+                    ),
+                    QuantMetricRow(
+                        quarter_id="FY27_Q3",
+                        ticker="COFORGE",
+                        is_bfsi=False,
+                        is_demerger_queue=False,
+                        in_portfolio=False,
+                        sector="IT",
+                        value_chain_theme="IT_SERVICES",
+                        basis="CONSOLIDATED",
+                        quant_rank=2,
+                        selected_for_shortlist=True,
+                    ),
+                ],
+            ),
+        )
+    finally:
+        conn.close()
+
+    docs_root = tmp_path / "docs"
+    for sym, body in (
+        ("ASTRAL", "Astral Poly Technik Limited reported strong pipe volumes in FY26."),
+        ("COFORGE", "Coforge Limited reported strong order intake in FY26."),
+    ):
+        d = docs_root / sym
+        d.mkdir(parents=True)
+        (d / "FY26_annual_report.txt").write_text(body, encoding="utf-8")
+        (d / "Q2_FY27_concall_transcript.txt").write_text(
+            f"Q&A\nManagement: {body} Gross margins remained steady with clean governance.",
+            encoding="utf-8",
+        )
+
+    settings = PipelineSettings()
+    full_prep = build_qualitative_dossiers(
+        quarter_id="FY27_Q3",
+        settings=settings,
+        source="local",
+        as_of_date=date(2026, 12, 30),
+        local_dir=docs_root,
+        db_path=db_path,
+        persist=True,
+    )
+    astral_d = next(d for d in full_prep.dossiers if d.ticker == "ASTRAL")
+    assert "Astral Poly Technik Limited" not in astral_d.dossier_markdown
+    assert astral_d.leak_count == 0
+
+    subset_prep = build_qualitative_dossiers(
+        quarter_id="FY27_Q3",
+        settings=settings,
+        source="local",
+        as_of_date=date(2026, 12, 30),
+        local_dir=docs_root,
+        db_path=db_path,
+        tickers=["ASTRAL"],
+        persist=True,
+    )
+    assert subset_prep.dossiers[0].anon_id == astral_d.anon_id
+    conn = get_connection(db_path)
+    try:
+        persisted_d = load_qualitative_dossiers(conn, "FY27_Q3")
+        assert {r["ticker"] for r in persisted_d} == {"ASTRAL", "COFORGE"}
+        assert len({r["anon_id"] for r in persisted_d}) == 2
+    finally:
+        conn.close()
+
+    class _CrashOnSecondBackend(HeuristicDryRunBackend):
+        def __init__(self) -> None:
+            super().__init__()
+            self.seen = 0
+
+        def prepare_prefix_cache(self, prefix_text: str) -> dict[str, Any]:
+            self.seen += 1
+            if self.seen == 2:
+                raise KeyboardInterrupt("simulated mid-run interrupt")
+            return super().prepare_prefix_cache(prefix_text)
+
+    with contextlib.suppress(KeyboardInterrupt):
+        run_qualitative_evaluation(
+            quarter_id="FY27_Q3",
+            settings=settings,
+            as_of_date=date(2026, 12, 30),
+            db_path=db_path,
+            backend=_CrashOnSecondBackend(),
+            persist=True,
+        )
+    conn = get_connection(db_path)
+    try:
+        checkpointed = load_llm_evaluations(conn, "FY27_Q3")
+        assert len(checkpointed) == 1
+        assert checkpointed[0]["pass1_score"] is not None
+    finally:
+        conn.close()
+
+    class _PairwiseFailBackend(HeuristicDryRunBackend):
+        def generate(self, prompt: str, **kwargs: Any) -> tuple[str, dict[str, Any]]:
+            if "candidate a" in prompt.lower() and "candidate b" in prompt.lower():
+                raise RuntimeError("transient pairwise failure")
+            return super().generate(prompt, **kwargs)
+
+    eval_res = run_qualitative_evaluation(
+        quarter_id="FY27_Q3",
+        settings=settings,
+        as_of_date=date(2026, 12, 30),
+        db_path=db_path,
+        backend=_PairwiseFailBackend(),
+        persist=True,
+        resume=True,
+    )
+    assert eval_res.evaluated_count == 2
+    assert eval_res.tournament is not None
+    assert eval_res.tournament.total_matches == 1
+    assert eval_res.tournament.matches[0].rationale.startswith("MATCH_ERROR:")
+
+    pos_json = tmp_path / "positions.json"
+    pos_json.write_text(
+        json.dumps(
+            [
+                {
+                    "ticker": "HOLD_SLIP",
+                    "entry_date": "2024-01-01",
+                    "sector": "IT",
+                    "value_chain_theme": "IT_SERVICES",
+                    "cost_basis_cr": 1.0,
+                    "current_value_cr": 1.1,
+                    "unrealized_gain_cr": 0.1,
+                    "consecutive_low_rank_quarters": 0,
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    assert _load_portfolio_file(pos_json) == {"HOLD_SLIP"}
+
+    hdb = tmp_path / "hyst_idem.duckdb"
+    conn = get_connection(hdb)
+    try:
+        save_quant_result(
+            conn,
+            QuantBuildResult(
+                quarter_id="FY27_Q3",
+                as_of_date=date(2026, 12, 30),
+                source="local",
+                evaluated_count=1,
+                metrics=[
+                    QuantMetricRow(
+                        quarter_id="FY27_Q3",
+                        ticker="HOLD_SLIP",
+                        is_bfsi=False,
+                        is_demerger_queue=False,
+                        in_portfolio=True,
+                        sector="IT",
+                        value_chain_theme="IT_SERVICES",
+                        basis="STANDALONE",
+                        quant_rank=70,
+                        selected_for_shortlist=True,
+                    )
+                ],
+            ),
+        )
+        save_portfolio_alerts(
+            conn,
+            [
+                CorporateAlert(
+                    alert_id="stale_old_alert",
+                    ticker="HOLD_SLIP",
+                    event_date=date(2025, 1, 10),
+                    alert_type="SEBI_ORDER",
+                    severity="CRITICAL",
+                    headline="Old resolved SEBI order from prior year",
+                )
+            ],
+        )
+    finally:
+        conn.close()
+
+    r1 = run_portfolio_hysteresis_review(
+        quarter_id="FY27_Q3",
+        settings=settings,
+        as_of_date=date(2026, 12, 30),
+        db_path=hdb,
+        positions_file=pos_json,
+        persist=True,
+    )
+    assert r1.decisions[0].action == "HOLD_HYSTERESIS_WARNING_1Q"
+    assert r1.decisions[0].consecutive_low_rank_quarters == 1
+
+    r2 = run_portfolio_hysteresis_review(
+        quarter_id="FY27_Q3",
+        settings=settings,
+        as_of_date=date(2026, 12, 30),
+        db_path=hdb,
+        persist=True,
+    )
+    assert r2.decisions[0].action == "HOLD_HYSTERESIS_WARNING_1Q"
+    assert r2.decisions[0].consecutive_low_rank_quarters == 1
+
+    captured_prompts: list[Any] = []
+    encode_calls: list[tuple[str, bool]] = []
+
+    class _ChatTokenizer:
+        def apply_chat_template(
+            self,
+            messages: list[dict[str, str]],
+            *,
+            tokenize: bool = False,
+            add_generation_prompt: bool = True,
+        ) -> str:
+            return f"<BOS><USER>{messages[-1]['content']}</USER><ASSISTANT>"
+
+        def encode(self, text: str, *, add_special_tokens: bool = True) -> list[int]:
+            encode_calls.append((text, add_special_tokens))
+            return [ord(c) for c in text[:8]]
+
+    class _DummyCache:
+        def __init__(self) -> None:
+            self.state = [[1, 2]]
+
+    class _DummyModel:
+        def __call__(self, chunk: Any, cache: Any = None) -> None:
+            return None
+
+    class _DummyArr:
+        def __init__(self, rows: Any) -> None:
+            self.rows = rows
+            self.shape = (1, len(rows[0]))
+
+        def __getitem__(self, key: Any) -> Any:
+            return self.rows[0][key[1]]
+
+    fake_mx = types.ModuleType("mlx.core")
+    fake_mx.array = lambda rows: _DummyArr(rows)
+    fake_mx.eval = lambda items: None
+    fake_mlx = types.ModuleType("mlx")
+    fake_mlx.core = fake_mx
+    fake_cache_mod = types.ModuleType("mlx_lm.models.cache")
+    fake_cache_mod.make_prompt_cache = lambda model: [_DummyCache()]
+    fake_mlx_lm = types.ModuleType("mlx_lm")
+    fake_mlx_lm.load = lambda model_id: (_DummyModel(), _ChatTokenizer())
+
+    def _cap_gen(
+        model: Any,
+        tokenizer: Any,
+        prompt: Any = "",
+        max_tokens: int = 128,
+        temp: float = 0.0,
+        prompt_cache: Any = None,
+    ) -> str:
+        captured_prompts.append(prompt)
+        return "{}"
+
+    fake_mlx_lm.generate = _cap_gen
+
+    orig = {
+        k: sys.modules.get(k)
+        for k in ("mlx", "mlx.core", "mlx_lm", "mlx_lm.models", "mlx_lm.models.cache")
+    }
+    try:
+        sys.modules["mlx"] = fake_mlx
+        sys.modules["mlx.core"] = fake_mx
+        sys.modules["mlx_lm"] = fake_mlx_lm
+        sys.modules["mlx_lm.models"] = types.ModuleType("mlx_lm.models")
+        sys.modules["mlx_lm.models.cache"] = fake_cache_mod
+
+        mlx_b = MLXLocalLLMBackend("test-model")
+        pc = mlx_b.prepare_prefix_cache("DOSSIER_BODY")
+        assert pc["uses_chat_template"] is True
+        assert pc["chat_tail"] == "</USER><ASSISTANT>"
+        assert encode_calls[0] == ("<BOS><USER>DOSSIER_BODY\n\n", False)
+        mlx_b.generate("PASS_1_PROMPT", prefix_cache=pc)
+        assert encode_calls[1] == ("PASS_1_PROMPT</USER><ASSISTANT>", False)
+        assert isinstance(captured_prompts[0], list)
+    finally:
+        for k, v in orig.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v

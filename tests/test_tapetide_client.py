@@ -155,8 +155,6 @@ def test_stub_and_rest_clients_raise_subscription_error(tmp_path: Path) -> None:
         stub.get_stock_metadata("RATEGAIN")
     with pytest.raises(TapetideSubscriptionRequiredError):
         stub.get_price_history("RATEGAIN")
-    with pytest.raises(TapetideSubscriptionRequiredError):
-        stub.get_identifiers_asof("RATEGAIN", date(2026, 12, 21))
 
     rest = TapetideRESTClient(TapetideConfig(mode="rest"))
     with pytest.raises(TapetideSubscriptionRequiredError):
@@ -165,8 +163,6 @@ def test_stub_and_rest_clients_raise_subscription_error(tmp_path: Path) -> None:
         rest.get_stock_metadata("RATEGAIN")
     with pytest.raises(TapetideSubscriptionRequiredError):
         rest.get_price_history("RATEGAIN")
-    with pytest.raises(TapetideSubscriptionRequiredError):
-        rest.get_identifiers_asof("RATEGAIN", date(2026, 12, 21))
 
 
 def test_mcp_client_sse_and_auth_errors(tmp_path: Path) -> None:
@@ -447,8 +443,12 @@ def test_exchange_filings_client_fetches_and_caches(tmp_path: Path) -> None:
         assert ca[0]["ex_date"] == "10-May-2025"
         assert ca[0]["purpose"] == "Demerger of Specialty Unit"
         assert ef.fetch_shareholding_xbrl("TEST", tmp_path) == "<xbrli:xbrl/>"
-        assert ef.fetch_financial_xbrl("TEST", tmp_path) == "<xbrli:xbrl><Revenue/></xbrli:xbrl>"
-        assert ef.fetch_financial_xbrl("TEST", tmp_path, consolidated=False) is None
+        assert ef.fetch_financial_xbrl_files("TEST", tmp_path, max_filings=1) == [
+            "<xbrli:xbrl><Revenue/></xbrli:xbrl>"
+        ]
+        assert (
+            ef.fetch_financial_xbrl_files("TEST", tmp_path, consolidated=False, max_filings=1) == []
+        )
         files = ef.fetch_financial_xbrl_files(
             "TEST",
             tmp_path,
@@ -462,10 +462,10 @@ def test_exchange_filings_client_fetches_and_caches(tmp_path: Path) -> None:
         ]
         anns = ef.fetch_announcements("TEST", date(2024, 1, 1), date(2026, 12, 21), tmp_path)
         assert len(anns) == 1
-        assert (tmp_path / "corp_actions" / "TEST.json").exists()
+        assert (tmp_path / "corp_actions" / "TEST_20240101_20261221.json").exists()
         assert (tmp_path / "shareholding_xbrl" / "TEST.xml").exists()
         assert (tmp_path / "xbrl" / "TEST_CONSOLIDATED.xml").exists()
         assert (tmp_path / "xbrl" / "TEST_CONSOLIDATED_1.xml").exists()
-        assert (tmp_path / "announcements" / "TEST.json").exists()
+        assert (tmp_path / "announcements" / "TEST_20240101_20261221.json").exists()
     finally:
         http_client.close()

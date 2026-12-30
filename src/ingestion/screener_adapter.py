@@ -243,9 +243,6 @@ def parse_screener_xlsx(
                     rows.append([name])
                     ws = wb[name]
                     rows.extend(list(r) for r in ws.iter_rows(values_only=True))
-                elif lower in {"meta", "summary"}:
-                    ws = wb[name]
-                    rows.extend(list(r) for r in ws.iter_rows(values_only=True))
         return _rows_to_company(rows, ticker, basis_hint=basis_hint)
     finally:
         wb.close()

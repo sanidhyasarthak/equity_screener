@@ -223,29 +223,12 @@ def verify_claims(
     fuzzy_threshold: float = 0.90,
     min_quote_chars: int = 12,
 ) -> QuoteVerificationReport:
-    kept: list[CitedClaim] = []
-    discarded: list[CitedClaim] = []
-
-    for item in claims:
-        check = verify_quote_against_dossier(
-            item.verbatim_quote,
-            dossier_markdown,
-            doc_ref=item.doc_ref,
-            fuzzy_threshold=fuzzy_threshold,
-            min_quote_chars=min_quote_chars,
-        )
-        updated = item.model_copy(
-            update={
-                "verified": check.verified,
-                "match_score": check.match_score,
-                "doc_ref_matched": check.doc_ref_matched,
-            }
-        )
-        if check.verified:
-            kept.append(updated)
-        else:
-            discarded.append(updated)
-
+    kept, discarded = verify_cited_models(
+        claims,
+        dossier_markdown,
+        fuzzy_threshold=fuzzy_threshold,
+        min_quote_chars=min_quote_chars,
+    )
     total = len(claims)
     verified_count = len(kept)
     pct = round((verified_count / total) * 100.0, 2) if total > 0 else 0.0

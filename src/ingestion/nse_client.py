@@ -256,39 +256,54 @@ def parse_surveillance_csv(path: Path) -> dict[str, str]:
     return out
 
 
-class NSEClient:
+class _BaseNSEHTTPClient:
+    _error_cls: type[RuntimeError] = NSEClientError
+    _default_headers: dict[str, str] = DEFAULT_HEADERS
+
     def __init__(
         self,
         timeout: float = 20.0,
         max_retries: int = 3,
         backoff_seconds: float = 0.8,
+        rate_limit_seconds: float = 0.0,
         client: httpx.Client | None = None,
     ) -> None:
         self._owns_client = client is None
         self._client = client or httpx.Client(
             timeout=timeout,
             follow_redirects=True,
-            headers=DEFAULT_HEADERS,
+            headers=self._default_headers,
         )
         self._max_retries = max_retries
         self._backoff_seconds = backoff_seconds
+        self._rate_limit_seconds = rate_limit_seconds
+        self._last_call_ts = 0.0
         self._session_warmed = not self._owns_client
 
     def close(self) -> None:
         if self._owns_client:
             self._client.close()
 
-    def __enter__(self) -> NSEClient:
+    def __enter__(self) -> Any:
         return self
 
     def __exit__(self, *_: object) -> None:
         self.close()
 
+    def _throttle(self) -> None:
+        if self._rate_limit_seconds <= 0:
+            return
+        elapsed = time.monotonic() - self._last_call_ts
+        if elapsed < self._rate_limit_seconds:
+            time.sleep(self._rate_limit_seconds - elapsed)
+        self._last_call_ts = time.monotonic()
+
     def _ensure_session(self, *, force: bool = False) -> None:
         if not self._owns_client or (self._session_warmed and not force):
             return
+        self._throttle()
         try:
-            self._client.get(NSE_HOME_URL, headers=DEFAULT_HEADERS)
+            self._client.get(NSE_HOME_URL, headers=self._default_headers)
         except httpx.HTTPError:
             return
         self._session_warmed = True
@@ -297,6 +312,7 @@ class NSEClient:
         self,
         url: str,
         *,
+        params: dict[str, Any] | None = None,
         headers: dict[str, str] | None = None,
         allow_404: bool = False,
         warm_session: bool = False,
@@ -305,9 +321,11 @@ class NSEClient:
             self._ensure_session()
         last_error: Exception | None = None
         rewarmed = False
+        req_headers = headers if headers is not None else self._default_headers
         for attempt in range(self._max_retries):
+            self._throttle()
             try:
-                resp = self._client.get(url, headers=headers)
+                resp = self._client.get(url, params=params, headers=req_headers)
                 if allow_404 and resp.status_code == 404:
                     return None
                 if (
@@ -320,16 +338,39 @@ class NSEClient:
                     self._ensure_session(force=True)
                     continue
                 if resp.status_code in {429, 500, 502, 503, 504}:
-                    last_error = NSEClientError(f"HTTP {resp.status_code} for {url}")
+                    last_error = self._error_cls(f"HTTP {resp.status_code} for {url}")
                     time.sleep(self._backoff_seconds * (2**attempt))
                     continue
                 if resp.status_code >= 400:
-                    raise NSEClientError(f"HTTP {resp.status_code} for {url}: {resp.text[:200]}")
+                    raise self._error_cls(f"HTTP {resp.status_code} for {url}: {resp.text[:200]}")
                 return resp
             except httpx.HTTPError as exc:
                 last_error = exc
                 time.sleep(self._backoff_seconds * (2**attempt))
-        raise NSEClientError(f"Failed to fetch {url}: {last_error}")
+        raise self._error_cls(f"Failed to fetch {url}: {last_error}")
+
+
+class NSEClient(_BaseNSEHTTPClient):
+    _error_cls = NSEClientError
+    _default_headers = DEFAULT_HEADERS
+
+    def __init__(
+        self,
+        timeout: float = 20.0,
+        max_retries: int = 3,
+        backoff_seconds: float = 0.8,
+        client: httpx.Client | None = None,
+    ) -> None:
+        super().__init__(
+            timeout=timeout,
+            max_retries=max_retries,
+            backoff_seconds=backoff_seconds,
+            rate_limit_seconds=0.0,
+            client=client,
+        )
+
+    def __enter__(self) -> NSEClient:
+        return self
 
     def _get_nse_api_json(self, url: str) -> Any:
         api_headers = {

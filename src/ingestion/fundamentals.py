@@ -770,7 +770,15 @@ def parse_financial_xbrl_periods(
         elif ctx and ctx.get("end_date") is not None:
             end_dt: date = ctx["end_date"]
             dur = ctx.get("duration_days")
-            is_q = dur is not None and 45 <= dur <= 135
+            if dur is not None:
+                if 45 <= dur <= 135:
+                    is_q = True
+                elif dur >= 300:
+                    is_q = False
+                else:
+                    continue
+            else:
+                is_q = False
             key: tuple[date | str, bool] = (end_dt, is_q)
             bucket = duration_buckets.setdefault(
                 key, {"period_label": end_dt.isoformat(), "period_end": end_dt}
@@ -850,15 +858,6 @@ def parse_financial_xbrl_periods(
         basis = "CONSOLIDATED"
 
     return annual_periods, quarterly_periods, basis, auditor_flags
-
-
-def parse_financial_xbrl_xml(xml_text: str, ticker: str = "") -> AnnualFinancialPeriod:
-    annual, quarterly, _basis, _flags = parse_financial_xbrl_periods(xml_text, ticker=ticker)
-    if annual:
-        return annual[-1]
-    if quarterly:
-        return quarterly[-1]
-    return AnnualFinancialPeriod(period_label=ticker or "UNKNOWN")
 
 
 def _merge_auditor_flags(base: AuditorFlags, extra: AuditorFlags) -> AuditorFlags:
@@ -1086,22 +1085,6 @@ def _compute_max_abs_daily_return_pct(bars: list[Any]) -> float | None:
     return max_move
 
 
-def _fetch_basis_xbrl_files(
-    exchange_client: ExchangeFilingsClient,
-    ticker: str,
-    cache_dir: Path,
-    *,
-    consolidated: bool,
-    force_refresh: bool = False,
-) -> list[str]:
-    return exchange_client.fetch_financial_xbrl_files(
-        ticker,
-        cache_dir,
-        consolidated=consolidated,
-        force_refresh=force_refresh,
-    )
-
-
 def load_fundamentals_for_universe(
     universe_rows: list[dict[str, Any]],
     *,
@@ -1279,8 +1262,7 @@ def load_fundamentals_for_universe(
         if comp is None and exchange_client is not None and cache_dir is not None:
             temp_map: dict[str, CompanyFundamentals] = {}
             try:
-                consol_xmls = _fetch_basis_xbrl_files(
-                    exchange_client,
+                consol_xmls = exchange_client.fetch_financial_xbrl_files(
                     ticker,
                     cache_dir,
                     consolidated=True,
@@ -1291,8 +1273,7 @@ def load_fundamentals_for_universe(
             except Exception as exc:
                 notes.append(f"EXCHANGE_FIN_XBRL_MISS:{ticker}:CONSOLIDATED:{exc}")
             try:
-                stand_xmls = _fetch_basis_xbrl_files(
-                    exchange_client,
+                stand_xmls = exchange_client.fetch_financial_xbrl_files(
                     ticker,
                     cache_dir,
                     consolidated=False,
@@ -1322,8 +1303,7 @@ def load_fundamentals_for_universe(
             and cache_dir is not None
         ):
             try:
-                stand_xmls = _fetch_basis_xbrl_files(
-                    exchange_client,
+                stand_xmls = exchange_client.fetch_financial_xbrl_files(
                     ticker,
                     cache_dir,
                     consolidated=False,

@@ -252,12 +252,6 @@ class TapetideClient(Protocol):
         interval: str = "daily",
     ) -> list[TapetidePriceBar]: ...
 
-    def get_identifiers_asof(
-        self,
-        ticker: str,
-        as_of_date: date,
-    ) -> dict[str, str] | None: ...
-
     def get_financials(
         self,
         ticker: str,
@@ -349,18 +343,6 @@ class StubTapetideClient:
         path = self.fixture_dir / "prices" / f"{symbol}.json"
         payload = self._load_json(path, f"get_price_history({symbol})")
         return parse_price_history_response(payload)
-
-    def get_identifiers_asof(
-        self,
-        ticker: str,
-        as_of_date: date,
-    ) -> dict[str, str] | None:
-        symbol = ticker.strip().upper()
-        path = self.fixture_dir / "identifiers" / f"{symbol}.json"
-        payload = self._load_json(path, f"get_identifiers_asof({symbol})")
-        if isinstance(payload.get("data"), dict):
-            return {str(k): str(v) for k, v in payload["data"].items() if v is not None}
-        return {str(k): str(v) for k, v in payload.items() if v is not None}
 
     def get_financials(
         self,
@@ -503,6 +485,22 @@ class _BaseLiveTapetideClient:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(payload), encoding="utf-8")
 
+    def _read_cache(self, path: Path) -> dict[str, Any] | None:
+        self._require_token()
+        return self._read_cached_json(path)
+
+    def _cached_fetch(
+        self,
+        cache_path: Path,
+        fetcher: Callable[[], dict[str, Any]],
+    ) -> dict[str, Any]:
+        cached = self._read_cache(cache_path)
+        if cached is not None:
+            return cached
+        payload = fetcher()
+        self._write_cache(cache_path, payload)
+        return payload
+
     def _screen_by_mcap_pages(
         self,
         fetch_page: Callable[[int, int], dict[str, Any]],
@@ -510,6 +508,16 @@ class _BaseLiveTapetideClient:
         max_rank: int,
         page_size: int = 50,
     ) -> list[TapetideScreenerRow]:
+        cache_path = self._fixture_dir / "screen_stocks.json"
+        cached = self._read_cache(cache_path)
+        if (
+            cached is not None
+            and cached.get("min_rank") == min_rank
+            and cached.get("max_rank") == max_rank
+        ):
+            cached_rows, _ = parse_screen_stocks_response(cached, nse_only=True)
+            return cached_rows
+
         collected_nse: list[TapetideScreenerRow] = []
         seen_symbols: set[str] = set()
         raw_fetched = 0
@@ -547,8 +555,10 @@ class _BaseLiveTapetideClient:
             ]
 
         self._write_cache(
-            self._fixture_dir / "screen_stocks.json",
+            cache_path,
             {
+                "min_rank": min_rank,
+                "max_rank": max_rank,
                 "results": [r.model_dump(mode="json") for r in selected],
                 "total_results": len(selected),
             },
@@ -745,14 +755,13 @@ class TapetideMCPClient(_BaseLiveTapetideClient):
 
     def get_stock_metadata(self, ticker: str) -> TapetideStockMetadata | None:
         symbol = ticker.strip().upper()
-        cache_path = self._fixture_dir / "metadata" / f"{symbol}.json"
-        cached = self._read_cache(cache_path)
-        payload = (
-            cached if cached is not None else self.call_tool("search_stocks", {"query": symbol})
+        payload = self._cached_fetch(
+            self._fixture_dir / "metadata" / f"{symbol}.json",
+            lambda: self.call_tool("search_stocks", {"query": symbol}),
         )
-        if cached is None:
-            self._write_cache(cache_path, payload)
-        return parse_search_stocks_response(payload, symbol)
+        if isinstance(payload.get("data"), list):
+            return parse_search_stocks_response(payload, symbol)
+        return parse_company_profile_response(payload, symbol)
 
     def get_price_history(
         self,
@@ -761,41 +770,14 @@ class TapetideMCPClient(_BaseLiveTapetideClient):
         interval: str = "daily",
     ) -> list[TapetidePriceBar]:
         symbol = ticker.strip().upper()
-        cache_path = self._fixture_dir / "prices" / f"{symbol}.json"
-        cached = self._read_cache(cache_path)
-        payload = (
-            cached
-            if cached is not None
-            else self.call_tool(
+        payload = self._cached_fetch(
+            self._fixture_dir / "prices" / f"{symbol}.json",
+            lambda: self.call_tool(
                 "get_price_history",
                 {"symbol": symbol, "days": days, "interval": interval},
-            )
+            ),
         )
-        if cached is None:
-            self._write_cache(cache_path, payload)
         return parse_price_history_response(payload)
-
-    def get_identifiers_asof(
-        self,
-        ticker: str,
-        as_of_date: date,
-    ) -> dict[str, str] | None:
-        symbol = ticker.strip().upper()
-        cache_path = self._fixture_dir / "identifiers" / f"{symbol}.json"
-        cached = self._read_cache(cache_path)
-        payload = (
-            cached
-            if cached is not None
-            else self.call_tool(
-                "get_identifiers_asof",
-                {"symbol": symbol, "date": as_of_date.isoformat()},
-            )
-        )
-        if cached is None:
-            self._write_cache(cache_path, payload)
-        raw_data = payload.get("data")
-        data = raw_data if isinstance(raw_data, dict) else payload
-        return {str(k): str(v) for k, v in data.items() if v is not None}
 
     def get_financials(
         self,
@@ -810,48 +792,36 @@ class TapetideMCPClient(_BaseLiveTapetideClient):
         cache_name = (
             f"{symbol}_{basis}.json" if section is None else f"{symbol}_{basis}_{section}.json"
         )
-        cache_path = self._fixture_dir / "financials" / cache_name
-        cached = self._read_cache(cache_path)
-        if cached is not None:
-            return cached
         args: dict[str, Any] = {"symbol": symbol, "basis": basis, "periods": periods}
         if section is not None:
             args["section"] = section
         if as_of is not None:
             args["as_of"] = as_of.isoformat()
-        payload = self.call_tool("get_financials", args)
-        self._write_cache(cache_path, payload)
-        return payload
+        return self._cached_fetch(
+            self._fixture_dir / "financials" / cache_name,
+            lambda: self.call_tool("get_financials", args),
+        )
 
     def get_shareholding(self, ticker: str) -> dict[str, Any]:
         symbol = ticker.strip().upper()
-        cache_path = self._fixture_dir / "shareholding" / f"{symbol}.json"
-        cached = self._read_cache(cache_path)
-        if cached is not None:
-            return cached
-        payload = self.call_tool("get_shareholding", {"symbol": symbol})
-        self._write_cache(cache_path, payload)
-        return payload
+        return self._cached_fetch(
+            self._fixture_dir / "shareholding" / f"{symbol}.json",
+            lambda: self.call_tool("get_shareholding", {"symbol": symbol}),
+        )
 
     def get_promoter_pledge(self, ticker: str, *, quarters: int = 12) -> dict[str, Any]:
         symbol = ticker.strip().upper()
-        cache_path = self._fixture_dir / "pledge" / f"{symbol}.json"
-        cached = self._read_cache(cache_path)
-        if cached is not None:
-            return cached
-        payload = self.call_tool("get_promoter_pledge", {"symbol": symbol, "quarters": quarters})
-        self._write_cache(cache_path, payload)
-        return payload
+        return self._cached_fetch(
+            self._fixture_dir / "pledge" / f"{symbol}.json",
+            lambda: self.call_tool("get_promoter_pledge", {"symbol": symbol, "quarters": quarters}),
+        )
 
     def get_corporate_actions(self, ticker: str, *, limit: int = 50) -> dict[str, Any]:
         symbol = ticker.strip().upper()
-        cache_path = self._fixture_dir / "corp_actions" / f"{symbol}.json"
-        cached = self._read_cache(cache_path)
-        if cached is not None:
-            return cached
-        payload = self.call_tool("get_corporate_actions", {"symbol": symbol, "limit": limit})
-        self._write_cache(cache_path, payload)
-        return payload
+        return self._cached_fetch(
+            self._fixture_dir / "corp_actions" / f"{symbol}.json",
+            lambda: self.call_tool("get_corporate_actions", {"symbol": symbol, "limit": limit}),
+        )
 
     def get_lender_metrics(
         self,
@@ -861,18 +831,15 @@ class TapetideMCPClient(_BaseLiveTapetideClient):
         as_of: date | None = None,
     ) -> dict[str, Any]:
         symbol = ticker.strip().upper()
-        cache_path = self._fixture_dir / "lender_metrics" / f"{symbol}.json"
-        cached = self._read_cache(cache_path)
-        if cached is not None:
-            return cached
         args: dict[str, Any] = {"symbol": symbol}
         if basis is not None:
             args["basis"] = basis
         if as_of is not None:
             args["as_of"] = as_of.isoformat()
-        payload = self.call_tool("get_lender_metrics", args)
-        self._write_cache(cache_path, payload)
-        return payload
+        return self._cached_fetch(
+            self._fixture_dir / "lender_metrics" / f"{symbol}.json",
+            lambda: self.call_tool("get_lender_metrics", args),
+        )
 
     def list_company_documents(
         self,
@@ -882,25 +849,19 @@ class TapetideMCPClient(_BaseLiveTapetideClient):
         limit: int = 20,
     ) -> dict[str, Any]:
         symbol = ticker.strip().upper()
-        cache_path = self._fixture_dir / "documents" / f"{symbol}_list.json"
-        cached = self._read_cache(cache_path)
-        if cached is not None:
-            return cached
         args: dict[str, Any] = {"symbol": symbol, "limit": limit}
         if doc_types is not None:
             args["doc_types"] = doc_types
-        payload = self.call_tool("list_company_documents", args)
-        self._write_cache(cache_path, payload)
-        return payload
+        return self._cached_fetch(
+            self._fixture_dir / "documents" / f"{symbol}_list.json",
+            lambda: self.call_tool("list_company_documents", args),
+        )
 
     def read_document(self, document_id: str) -> dict[str, Any]:
-        cache_path = self._fixture_dir / "documents" / f"{_safe_doc_id(document_id)}.json"
-        cached = self._read_cache(cache_path)
-        if cached is not None:
-            return cached
-        payload = self.call_tool("read_document", {"document_id": document_id})
-        self._write_cache(cache_path, payload)
-        return payload
+        return self._cached_fetch(
+            self._fixture_dir / "documents" / f"{_safe_doc_id(document_id)}.json",
+            lambda: self.call_tool("read_document", {"document_id": document_id}),
+        )
 
 
 class TapetideRESTClient(_BaseLiveTapetideClient):
@@ -927,10 +888,6 @@ class TapetideRESTClient(_BaseLiveTapetideClient):
             use_cache=use_cache,
             force_refresh=force_refresh,
         )
-
-    def _read_cache(self, path: Path) -> dict[str, Any] | None:
-        self._require_token()
-        return self._read_cached_json(path)
 
     def _get(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         token = self._require_token()
@@ -1001,15 +958,10 @@ class TapetideRESTClient(_BaseLiveTapetideClient):
 
     def get_stock_metadata(self, ticker: str) -> TapetideStockMetadata | None:
         symbol = ticker.strip().upper()
-        cache_path = self._fixture_dir / "metadata" / f"{symbol}.json"
-        cached = self._read_cache(cache_path)
-        payload = (
-            cached
-            if cached is not None
-            else self._get("/v1/stocks/search", params={"query": symbol})
+        payload = self._cached_fetch(
+            self._fixture_dir / "metadata" / f"{symbol}.json",
+            lambda: self._get("/v1/stocks/search", params={"query": symbol}),
         )
-        if cached is None:
-            self._write_cache(cache_path, payload)
         if isinstance(payload.get("data"), list):
             return parse_search_stocks_response(payload, symbol)
         return parse_company_profile_response(payload, symbol)
@@ -1021,38 +973,14 @@ class TapetideRESTClient(_BaseLiveTapetideClient):
         interval: str = "daily",
     ) -> list[TapetidePriceBar]:
         symbol = ticker.strip().upper()
-        cache_path = self._fixture_dir / "prices" / f"{symbol}.json"
-        cached = self._read_cache(cache_path)
-        if cached is not None:
-            return parse_price_history_response(cached)
-        payload = self._get(
-            f"/v1/stocks/{quote(symbol, safe='')}/prices",
-            params={"days": days, "interval": interval},
+        payload = self._cached_fetch(
+            self._fixture_dir / "prices" / f"{symbol}.json",
+            lambda: self._get(
+                f"/v1/stocks/{quote(symbol, safe='')}/prices",
+                params={"days": days, "interval": interval},
+            ),
         )
-        self._write_cache(cache_path, payload)
         return parse_price_history_response(payload)
-
-    def get_identifiers_asof(
-        self,
-        ticker: str,
-        as_of_date: date,
-    ) -> dict[str, str] | None:
-        symbol = ticker.strip().upper()
-        cache_path = self._fixture_dir / "identifiers" / f"{symbol}.json"
-        cached = self._read_cache(cache_path)
-        payload = (
-            cached
-            if cached is not None
-            else self._get(
-                f"/v1/stocks/{quote(symbol, safe='')}/identifiers",
-                params={"date": as_of_date.isoformat()},
-            )
-        )
-        if cached is None:
-            self._write_cache(cache_path, payload)
-        raw_data = payload.get("data")
-        data = raw_data if isinstance(raw_data, dict) else payload
-        return {str(k): str(v) for k, v in data.items() if v is not None}
 
     def get_financials(
         self,
@@ -1067,54 +995,42 @@ class TapetideRESTClient(_BaseLiveTapetideClient):
         cache_name = (
             f"{symbol}_{basis}.json" if section is None else f"{symbol}_{basis}_{section}.json"
         )
-        cache_path = self._fixture_dir / "financials" / cache_name
-        cached = self._read_cache(cache_path)
-        if cached is not None:
-            return cached
         params: dict[str, Any] = {"basis": basis, "periods": periods}
         if section is not None:
             params["section"] = section
         if as_of is not None:
             params["as_of"] = as_of.isoformat()
-        payload = self._get(f"/v1/stocks/{quote(symbol, safe='')}/financials", params=params)
-        self._write_cache(cache_path, payload)
-        return payload
+        return self._cached_fetch(
+            self._fixture_dir / "financials" / cache_name,
+            lambda: self._get(f"/v1/stocks/{quote(symbol, safe='')}/financials", params=params),
+        )
 
     def get_shareholding(self, ticker: str) -> dict[str, Any]:
         symbol = ticker.strip().upper()
-        cache_path = self._fixture_dir / "shareholding" / f"{symbol}.json"
-        cached = self._read_cache(cache_path)
-        if cached is not None:
-            return cached
-        payload = self._get(f"/v1/stocks/{quote(symbol, safe='')}/shareholding")
-        self._write_cache(cache_path, payload)
-        return payload
+        return self._cached_fetch(
+            self._fixture_dir / "shareholding" / f"{symbol}.json",
+            lambda: self._get(f"/v1/stocks/{quote(symbol, safe='')}/shareholding"),
+        )
 
     def get_promoter_pledge(self, ticker: str, *, quarters: int = 12) -> dict[str, Any]:
         symbol = ticker.strip().upper()
-        cache_path = self._fixture_dir / "pledge" / f"{symbol}.json"
-        cached = self._read_cache(cache_path)
-        if cached is not None:
-            return cached
-        payload = self._get(
-            f"/v1/stocks/{quote(symbol, safe='')}/pledge",
-            params={"quarters": quarters},
+        return self._cached_fetch(
+            self._fixture_dir / "pledge" / f"{symbol}.json",
+            lambda: self._get(
+                f"/v1/stocks/{quote(symbol, safe='')}/pledge",
+                params={"quarters": quarters},
+            ),
         )
-        self._write_cache(cache_path, payload)
-        return payload
 
     def get_corporate_actions(self, ticker: str, *, limit: int = 50) -> dict[str, Any]:
         symbol = ticker.strip().upper()
-        cache_path = self._fixture_dir / "corp_actions" / f"{symbol}.json"
-        cached = self._read_cache(cache_path)
-        if cached is not None:
-            return cached
-        payload = self._get(
-            f"/v1/stocks/{quote(symbol, safe='')}/corporate-actions",
-            params={"limit": limit},
+        return self._cached_fetch(
+            self._fixture_dir / "corp_actions" / f"{symbol}.json",
+            lambda: self._get(
+                f"/v1/stocks/{quote(symbol, safe='')}/corporate-actions",
+                params={"limit": limit},
+            ),
         )
-        self._write_cache(cache_path, payload)
-        return payload
 
     def get_lender_metrics(
         self,
@@ -1124,18 +1040,15 @@ class TapetideRESTClient(_BaseLiveTapetideClient):
         as_of: date | None = None,
     ) -> dict[str, Any]:
         symbol = ticker.strip().upper()
-        cache_path = self._fixture_dir / "lender_metrics" / f"{symbol}.json"
-        cached = self._read_cache(cache_path)
-        if cached is not None:
-            return cached
         params: dict[str, Any] = {}
         if basis is not None:
             params["basis"] = basis
         if as_of is not None:
             params["as_of"] = as_of.isoformat()
-        payload = self._get(f"/v1/stocks/{quote(symbol, safe='')}/lender-metrics", params=params)
-        self._write_cache(cache_path, payload)
-        return payload
+        return self._cached_fetch(
+            self._fixture_dir / "lender_metrics" / f"{symbol}.json",
+            lambda: self._get(f"/v1/stocks/{quote(symbol, safe='')}/lender-metrics", params=params),
+        )
 
     def list_company_documents(
         self,
@@ -1145,25 +1058,19 @@ class TapetideRESTClient(_BaseLiveTapetideClient):
         limit: int = 20,
     ) -> dict[str, Any]:
         symbol = ticker.strip().upper()
-        cache_path = self._fixture_dir / "documents" / f"{symbol}_list.json"
-        cached = self._read_cache(cache_path)
-        if cached is not None:
-            return cached
         params: dict[str, Any] = {"limit": limit}
         if doc_types:
             params["doc_types"] = ",".join(doc_types)
-        payload = self._get(f"/v1/stocks/{quote(symbol, safe='')}/documents", params=params)
-        self._write_cache(cache_path, payload)
-        return payload
+        return self._cached_fetch(
+            self._fixture_dir / "documents" / f"{symbol}_list.json",
+            lambda: self._get(f"/v1/stocks/{quote(symbol, safe='')}/documents", params=params),
+        )
 
     def read_document(self, document_id: str) -> dict[str, Any]:
-        cache_path = self._fixture_dir / "documents" / f"{_safe_doc_id(document_id)}.json"
-        cached = self._read_cache(cache_path)
-        if cached is not None:
-            return cached
-        payload = self._get(f"/v1/documents/{quote(document_id, safe='')}")
-        self._write_cache(cache_path, payload)
-        return payload
+        return self._cached_fetch(
+            self._fixture_dir / "documents" / f"{_safe_doc_id(document_id)}.json",
+            lambda: self._get(f"/v1/documents/{quote(document_id, safe='')}"),
+        )
 
 
 def create_tapetide_client(

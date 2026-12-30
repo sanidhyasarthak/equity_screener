@@ -107,7 +107,7 @@ Generates manual 10-year review packages, enforces asymmetric entry/exit and Ind
 
 ### Verified Offline (Automated)
 
-- **Test Suite:** `89/89` tests passing (`pytest -v`), covering Phase 1 universe builder, Phase 2 accounting guards, 18/18 graveyard forensic gate + raw-filing XBRL/Screener parsers + 350-stock scale dry run, Phase 3 10-ticker extraction/anonymization gate, Phase 4 quote verification + KV-cache reuse + A/B position-bias neutralization + 5-graveyard vs. 5-compounder blinded separation gate, Phase 5 Kill-Switch tear-sheets + hysteresis/tax-gate + 6-trigger alerts + full `--stage all` CLI dry run, and hardening regression tests (retries, URL encoding, standalone fallback, corrupt XML/zip isolation, LLM resume).
+- **Test Suite:** `92/92` tests passing (`pytest -v`), covering Phase 1 universe builder, Phase 2 accounting guards, 18/18 graveyard forensic gate + raw-filing XBRL/Screener parsers + 350-stock scale dry run, Phase 3 10-ticker extraction/anonymization gate, Phase 4 quote verification + KV-cache reuse + A/B position-bias neutralization + 5-graveyard vs. 5-compounder blinded separation gate, Phase 5 Kill-Switch tear-sheets + hysteresis/tax-gate + 6-trigger alerts + full `--stage all` CLI dry run, and hardening regression tests (retries, URL encoding, standalone fallback, corrupt XML/zip isolation, XBRL 6M/9M & SHP sub-category guards, chat-template KV caching, mid-run LLM checkpointing, and idempotent hysteresis).
 - **Code Quality:** `ruff check`, extended `ruff check --select E,F,I,W,B,UP,SIM,C4,PIE,RET,ERA,PERF,RUF`, and `ruff format --check` all pass across 48 Python files (zero comments, zero docstrings).
 - **Live Data Persisted:** Phase 1 `FY27_Q3` universe snapshot persisted in `data/pipeline.duckdb` (`264` survivors, `87` exclusions).
 
@@ -133,7 +133,7 @@ tapetide:
 
 | Mode | Behavior |
 | --- | --- |
-| `stub` *(default)* | Reads offline JSON fixtures from `fixture_dir` (`screen_stocks.json`, `metadata/{TICKER}.json`, `prices/{TICKER}.json`, `identifiers/{TICKER}.json`, `financials/{TICKER}.json`, `shareholding/{TICKER}.json`, `pledge/{TICKER}.json`, `corp_actions/{TICKER}.json`, `lender_metrics/{TICKER}.json`), otherwise raises `TapetideSubscriptionRequiredError` (handled gracefully by `--source hybrid`) |
+| `stub` *(default)* | Reads offline JSON fixtures from `fixture_dir` (`screen_stocks.json`, `metadata/{TICKER}.json`, `prices/{TICKER}.json`, `financials/{TICKER}.json`, `shareholding/{TICKER}.json`, `pledge/{TICKER}.json`, `corp_actions/{TICKER}.json`, `lender_metrics/{TICKER}.json`), otherwise raises `TapetideSubscriptionRequiredError` (handled gracefully by `--source hybrid`) |
 | `mcp` | Set `TAPETIDE_TOKEN` and switch `tapetide.mode` to `"mcp"` to use the live Streamable HTTP JSON-RPC client against `https://mcp.tapetide.com/mcp` |
 | `rest` | Set `TAPETIDE_TOKEN` and switch `tapetide.mode` to `"rest"` to use the authenticated Bearer REST client against `https://api.tapetide.com` with local JSON caching |
 

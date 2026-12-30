@@ -14,7 +14,6 @@ from src.db import (
     get_connection,
     init_schema,
     load_ipo_watchlist,
-    load_universe_exclusions,
     load_universe_snapshot,
     save_universe_result,
 )
@@ -34,10 +33,10 @@ from src.ingestion.universe_builder import (
     classify_bfsi,
     export_universe_csvs,
     load_raw_records_from_local,
-    parse_nse_date,
     parse_surveillance_stage,
     validate_universe_snapshot,
 )
+from src.utils import parse_date
 
 
 @pytest.fixture()
@@ -83,10 +82,10 @@ def test_parse_surveillance_stage_roman_and_digits() -> None:
 
 
 def test_parse_nse_date_formats() -> None:
-    assert parse_nse_date("15-NOV-2019") == date(2019, 11, 15)
-    assert parse_nse_date("2024-03-01") == date(2024, 3, 1)
-    assert parse_nse_date("05/12/2021") == date(2021, 12, 5)
-    assert parse_nse_date("-") is None
+    assert parse_date("15-NOV-2019") == date(2019, 11, 15)
+    assert parse_date("2024-03-01") == date(2024, 3, 1)
+    assert parse_date("05/12/2021") == date(2021, 12, 5)
+    assert parse_date("-") is None
 
 
 def test_rank_boundary_and_portfolio_carryover(settings) -> None:
@@ -330,6 +329,7 @@ def test_duckdb_schema_and_idempotent_persistence(tmp_path: Path, settings) -> N
             "quarter_id",
             "ticker",
             "isin",
+            "company_name",
             "mcap_rank",
             "sector",
             "value_chain_theme",
@@ -360,8 +360,14 @@ def test_duckdb_schema_and_idempotent_persistence(tmp_path: Path, settings) -> N
 
         loaded = load_universe_snapshot(conn, "FY27_Q3")
         assert [r["ticker"] for r in loaded] == ["KEEP"]
-        exc_loaded = load_universe_exclusions(conn, "FY27_Q3")
-        assert [r["ticker"] for r in exc_loaded] == ["DROP"]
+        exc_tickers = [
+            row[0]
+            for row in conn.execute(
+                "SELECT ticker FROM universe_exclusions WHERE quarter_id = ?",
+                ["FY27_Q3"],
+            ).fetchall()
+        ]
+        assert exc_tickers == ["DROP"]
     finally:
         conn.close()
 
