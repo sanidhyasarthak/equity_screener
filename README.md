@@ -64,17 +64,59 @@ Builds the quarterly NSE market-cap rank `#150–#500` equity universe and persi
 
 ## Phase 3: Document Extraction & Anonymization
 
-Builds blinded, period-stamped `25k–50k` token Markdown dossiers and read-only Verified Fact JSON sheets for shortlisted (and surviving demerger-queue) stocks, ready for local LLM evaluation in Phase 4.
+Builds blinded, period-stamped `25k–50k` token Markdown dossiers and read-only Verified Fact JSON sheets for shortlisted (and surviving demerger-queue) stocks, persisted to DuckDB for Stage 3 local LLM evaluation.
 
 ### Components
 
 | Component | Module | Summary |
 | --- | --- | --- |
 | Document Fetcher | `src/ingestion/doc_fetcher.py` | Fetches annual reports, up to 4 concall transcripts, investor presentations, and credit rating rationales across `tapetide`, `nse` (`annual-reports` + `corporate-announcements`), `hybrid`, and `local` sources; tags thin-disclosure companies as `QUANT_ONLY_WATCH` |
-| Document Extractor | `src/qualitative/doc_extractor.py` | Strips CSR/BRSR/AGM/statutory boilerplate, prioritizes CARO/KAM, RPTs, Contingent Liabilities, and recent concall Q&A over prepared remarks, enforces `25k–50k` token budgets, prepends `[DOC: ... \| SECTION: ...]` period stamps, and supports optional PyMuPDF PDF extraction (`uv sync --extra qualitative`) |
-| Entity Anonymizer | `src/qualitative/anonymizer.py` | Assigns deterministic SHA-256 rank-decoupled `COMPANY_XX` IDs, blinds company names, tickers (word-boundary safe), promoters, brands, subsidiaries, ISINs, CINs, emails, and URLs while preserving `[DOC: ...]` headers, and audits blinded output for leakage |
-| Verified Fact Sheet | `src/qualitative/fact_sheet.py` | Generates read-only Verified Fact JSON covering valuation/dilution, accounting & forensic flags, quant scores, disclosure coverage, multi-year financials, TTM snapshot, and BFSI lender metrics |
-| Dossier Pipeline | `src/qualitative/pipeline.py` | Orchestrates extraction, anonymization, leakage auditing, DuckDB persistence (`entity_anonymization_maps`, `qualitative_dossiers`), and Markdown/JSON/CSV exports (`qualitative_dossier_manifest.csv`, `quant_only_watch.csv`) |
+| Document Extractor | `src/qualitative/doc_extractor.py` | Strips CSR/BRSR/AGM/statutory boilerplate, prioritizes CARO/KAM, RPTs, Contingent Liabilities, and recent concall Q&A over prepared remarks, enforces `25k–50k` token budgets, prepends `[DOC: ... \| SECTION: ...]` period stamps, and supports optional `PyMuPDF` / `Docling` PDF extraction (`uv sync --extra qualitative`) |
+| Entity Anonymizer | `src/qualitative/anonymizer.py` | Assigns deterministic SHA-256 rank-decoupled `COMPANY_XX` IDs, blinds company names, tickers (word-boundary safe), promoters, brands, subsidiaries (full + stripped core names), ISINs, CINs, emails, and URLs while preserving `[DOC: ...]` headers, and audits blinded output for leakage |
+| Verified Fact Sheet | `src/qualitative/fact_sheet.py` | Generates read-only Verified Fact JSON covering valuation/dilution, accounting & forensic flags, pre-computed 7-year margin-cycle crowding (`margin_vs_7y_avg_bps`, `> 300 bps` flag) & 3Y `CFO/EBITDA`, quant scores, disclosure coverage, up to 10-year annual financials, TTM snapshot, and BFSI lender metrics |
+| Dossier Pipeline | `src/qualitative/pipeline.py` | Loads persisted `company_fundamentals` from DuckDB, orchestrates extraction, separate fact/narrative anonymization, post-anonymization token ceiling enforcement, leakage auditing, DuckDB persistence (`entity_anonymization_maps`, `qualitative_dossiers`), and Markdown/JSON/CSV exports (`qualitative_dossier_manifest.csv`, `quant_only_watch.csv`) |
+
+## Phase 4: Local LLM Engine & Swiss Pairwise Tournament
+
+Evaluates blinded dossiers through a 4-pass KV-prefix-cached rubric (`50 -> 20`), verifies every citation programmatically, and runs an A/B-swapped Swiss pairwise tournament (`20 -> 10–12`) before de-anonymizing final results.
+
+### Components
+
+| Component | Module(s) | Summary |
+| --- | --- | --- |
+| Prompt Templates | `config/prompts/` | Structured prompts enforcing read-only Verified Fact JSON adherence and verbatim quotes across `pass1_moat_biz.txt`, `pass2_governance.txt`, `pass3_guidance_audit.txt`, `pass4_bear_case.txt`, and `pairwise_compare.txt` |
+| Multi-Pass MLX Runner | `src/qualitative/llm_runner.py` | Pydantic schemas for Passes 1–4 + pairwise output, JSON extraction with schema-repair retries, `MLXLocalLLMBackend` with chunked KV prefix prefill and per-pass cache cloning (`mlx_lm.models.cache.make_prompt_cache`), offline `HeuristicDryRunBackend`, deterministic Pass 1 rubric scoring & kill-switch pruning, and `benchmark_mlx_kv_cache` |
+| Quote Verifier | `src/qualitative/quote_verifier.py` | Deterministic exact, normalized-exact, and sliding-window fuzzy (`>= 0.90`) verification against the blinded dossier with `[DOC: ...]` header alignment; auto-discards unverified claims and bear risks |
+| Swiss Tournament | `src/qualitative/tournament.py` | Non-rematch Swiss-system pairing with mandatory A/B & B/A order swapping (neutralizing position-inconsistent splits to `0.5/0.5` ties with bias telemetry) and Elo standings |
+| Stage 3 Eval Pipeline | `src/qualitative/eval_pipeline.py` | Runs multi-pass evaluation, excludes `QUANT_ONLY_WATCH` from LLM penalties, runs tournament narrowing, de-anonymizes only post-ranking, persists `llm_evaluations` to DuckDB, and exports `llm_evaluations.csv`/`.json` |
+| Blinded Separation Gate | `tests/test_llm_and_tournament.py` | Milestone gate running 5 historical Graveyard blowups vs. 5 Quality compounders blinded end-to-end, verifying clean ranking separation, 100% quote verification, and 0 entity leaks |
+
+## Phase 5: Stage 4 Reporting, Hysteresis & Inter-Quarter Alerts
+
+Generates manual 10-year review packages, enforces asymmetric entry/exit and Indian equity tax-gate rules, and monitors existing holdings for inter-quarter corporate red flags.
+
+### Components
+
+| Component | Module | Summary |
+| --- | --- | --- |
+| Kill-Switch Tear-Sheets & Near-Miss Audit | `src/reporting/tearsheet_gen.py` | Renders Markdown + standalone HTML Kill-Switch Tear-Sheets opening with Top 3 Bear-Case / Forensic Risks (verified quotes + active accounting flags) before Bull Thesis, a 10-year stress table highlighting `FY18–FY21` (`[STRESS]`), and a 1-page Near-Miss Audit (`#13–#20`, Top 5 Quant Rejects with one-line reasons, `QUANT_ONLY_WATCH`, and Demerger Side-Queue) |
+| Hysteresis & Indian Tax-Gate | `src/portfolio/hysteresis.py` | Enforces Top `10–12` entry, `25%` sector cap, max `2` stocks per narrow value-chain theme, `2`-consecutive-quarter `< Rank #45` exit hysteresis, and Indian equity taxation (`20%` STCG `<= 12m` vs. `12.5%` LTCG `> 12m` above `₹1.25L/yr`), defaulting profitable months `9–12` holdings to `HOLD_TAX_GATE` unless overridden by a hard forensic/thesis break |
+| Inter-Quarter Alerts | `src/portfolio/alerts.py` | Lightweight daily/weekly announcement monitor detecting `AUDITOR_RESIGNATION`, `PLEDGE_SPIKE` (including pledge-delta checks), `SEBI_ORDER`, `KMP_EXIT`, `DEMERGER_RESTRUCTURING`, and `PREFERENTIAL_ALLOTMENT`, with negation guards and idempotent DuckDB `portfolio_alerts` persistence |
+
+## Current Verification & Live-Environment Checklist
+
+### Verified Offline (Automated)
+
+- **Test Suite:** `83/83` tests passing (`pytest -v`), covering Phase 1 universe builder, Phase 2 accounting guards, 18/18 graveyard forensic gate + raw-filing XBRL/Screener parsers + 350-stock scale dry run, Phase 3 10-ticker extraction/anonymization gate, Phase 4 quote verification + KV-cache reuse + A/B position-bias neutralization + 5-graveyard vs. 5-compounder blinded separation gate, and Phase 5 Kill-Switch tear-sheets + hysteresis/tax-gate + 6-trigger alerts + full `--stage all` CLI dry run.
+- **Code Quality:** `ruff check`, extended `ruff check --select E,F,I,W,B,UP,SIM,C4,PIE,RET,ERA,PERF,RUF`, and `ruff format --check` all pass across 47 Python files (zero comments, zero docstrings).
+- **Live Data Persisted:** Phase 1 `FY27_Q3` universe snapshot persisted in `data/pipeline.duckdb` (`264` survivors, `87` exclusions).
+
+### Pending Live-Environment Validation
+
+1. Install optional PDF and MLX dependencies: `uv sync --group dev --extra qualitative`.
+2. Run the local MLX KV-cache benchmark against a downloaded 6-bit/8-bit 70B MLX model (`--stage benchmark --llm-backend mlx`).
+3. Provision `TAPETIDE_TOKEN` (and set `tapetide.mode` to `"mcp"` or `"rest"`) or supply live Screener.in / NSE XBRL exports, then validate live response shapes against real exchange filings.
+4. Execute a full live quarterly run (`run_quarterly.py --stage all --quarter FY27_Q3 --source hybrid`) and review shortlist sizing, coverage flag rates, verified quote percentages, and Stage 4 tear-sheets.
 
 ## Tapetide Configuration
 
@@ -97,10 +139,11 @@ tapetide:
 
 ## Setup & Usage
 
-Install dependencies (including dev tools):
+Install dependencies (core + dev tools, plus optional `pymupdf` and `mlx-lm` for PDF extraction and local MLX inference):
 
 ```bash
 uv sync --group dev
+uv sync --group dev --extra qualitative
 ```
 
 Run Phase 1 (Universe Builder):
