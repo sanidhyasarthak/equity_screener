@@ -9,6 +9,7 @@ import duckdb
 
 if TYPE_CHECKING:
     from src.ingestion.universe_builder import UniverseBuildResult
+    from src.qualitative.pipeline import QualitativePrepResult
     from src.quant.pipeline import QuantBuildResult
 
 SCHEMA_STATEMENTS: tuple[str, ...] = (
@@ -102,6 +103,45 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
     "ALTER TABLE quant_metrics ADD COLUMN IF NOT EXISTS data_coverage_flags VARCHAR",
     "ALTER TABLE quant_metrics ADD COLUMN IF NOT EXISTS side_queue_rank INTEGER",
     "ALTER TABLE quant_metrics ADD COLUMN IF NOT EXISTS ndu_encumbrance_flag BOOLEAN",
+    """
+    CREATE TABLE IF NOT EXISTS entity_anonymization_maps (
+        quarter_id VARCHAR,
+        ticker VARCHAR,
+        anon_id VARCHAR,
+        company_name VARCHAR,
+        forward_map_json JSON,
+        reverse_map_json JSON,
+        PRIMARY KEY (quarter_id, ticker)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS qualitative_dossiers (
+        quarter_id VARCHAR,
+        ticker VARCHAR,
+        anon_id VARCHAR,
+        is_bfsi BOOLEAN,
+        is_demerger_queue BOOLEAN,
+        disclosure_tier VARCHAR,
+        coverage_flags VARCHAR,
+        has_annual_report BOOLEAN,
+        concall_count INTEGER,
+        has_investor_ppt BOOLEAN,
+        has_credit_rating BOOLEAN,
+        budget_status VARCHAR,
+        fact_sheet_tokens INTEGER,
+        dossier_tokens INTEGER,
+        total_tokens INTEGER,
+        was_truncated BOOLEAN,
+        anonymized BOOLEAN,
+        leak_count INTEGER,
+        leaks VARCHAR,
+        fact_sheet_json JSON,
+        dossier_markdown VARCHAR,
+        section_tokens_json JSON,
+        warnings_json JSON,
+        PRIMARY KEY (quarter_id, ticker)
+    )
+    """,
 )
 
 
@@ -461,5 +501,167 @@ def load_quant_metrics(
         ORDER BY quant_rank ASC NULLS LAST, side_queue_rank ASC NULLS LAST, ticker ASC
         """,
         params,
+    )
+    return _fetch_dicts(cursor)
+
+
+def save_qualitative_result(
+    conn: duckdb.DuckDBPyConnection,
+    result: QualitativePrepResult,
+) -> None:
+    init_schema(conn)
+    quarter_id = result.quarter_id
+    now = datetime.now(UTC).replace(tzinfo=None)
+    run_id = f"{quarter_id}_dossiers_{now.strftime('%Y%m%dT%H%M%S%f')}"
+
+    conn.begin()
+    try:
+        conn.execute("DELETE FROM entity_anonymization_maps WHERE quarter_id = ?", [quarter_id])
+        conn.execute("DELETE FROM qualitative_dossiers WHERE quarter_id = ?", [quarter_id])
+
+        if result.anonymization_maps:
+            conn.executemany(
+                """
+                INSERT INTO entity_anonymization_maps (
+                    quarter_id, ticker, anon_id, company_name,
+                    forward_map_json, reverse_map_json
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        amap.quarter_id,
+                        amap.ticker,
+                        amap.anon_id,
+                        amap.company_name,
+                        json.dumps(amap.forward_map),
+                        json.dumps(amap.reverse_map),
+                    )
+                    for amap in result.anonymization_maps
+                ],
+            )
+
+        if result.dossiers:
+            conn.executemany(
+                """
+                INSERT INTO qualitative_dossiers (
+                    quarter_id, ticker, anon_id, is_bfsi, is_demerger_queue,
+                    disclosure_tier, coverage_flags, has_annual_report,
+                    concall_count, has_investor_ppt, has_credit_rating,
+                    budget_status, fact_sheet_tokens, dossier_tokens,
+                    total_tokens, was_truncated, anonymized, leak_count,
+                    leaks, fact_sheet_json, dossier_markdown,
+                    section_tokens_json, warnings_json
+                ) VALUES (
+                    ?, ?, ?, ?, ?,
+                    ?, ?, ?,
+                    ?, ?, ?,
+                    ?, ?, ?,
+                    ?, ?, ?, ?,
+                    ?, ?, ?,
+                    ?, ?
+                )
+                """,
+                [
+                    (
+                        d.quarter_id,
+                        d.ticker,
+                        d.anon_id,
+                        d.is_bfsi,
+                        d.is_demerger_queue,
+                        d.disclosure_tier,
+                        d.coverage_flags,
+                        d.has_annual_report,
+                        d.concall_count,
+                        d.has_investor_ppt,
+                        d.has_credit_rating,
+                        d.budget_status,
+                        d.fact_sheet_tokens,
+                        d.dossier_tokens,
+                        d.total_tokens,
+                        d.was_truncated,
+                        d.anonymized,
+                        d.leak_count,
+                        d.leaks,
+                        d.fact_sheet_json,
+                        d.dossier_markdown,
+                        json.dumps(d.section_tokens),
+                        json.dumps(d.warnings),
+                    )
+                    for d in result.dossiers
+                ],
+            )
+
+        conn.execute(
+            """
+            INSERT INTO pipeline_runs (
+                run_id, quarter_id, stage, as_of_date, source, mcap_basis,
+                started_at, finished_at, status, summary_json, config_hash, frozen_until_quarter
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                run_id,
+                quarter_id,
+                "dossiers",
+                result.as_of_date,
+                result.source,
+                "QUALITATIVE_DOSSIERS",
+                now,
+                now,
+                "SUCCESS",
+                json.dumps(result.summary_dict()),
+                None,
+                None,
+            ],
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def load_qualitative_dossiers(
+    conn: duckdb.DuckDBPyConnection,
+    quarter_id: str,
+    *,
+    disclosure_tier: str | None = None,
+) -> list[dict[str, Any]]:
+    init_schema(conn)
+    where_clause = "WHERE quarter_id = ?"
+    params: list[Any] = [quarter_id]
+    if disclosure_tier is not None:
+        where_clause += " AND disclosure_tier = ?"
+        params.append(disclosure_tier)
+    cursor = conn.execute(
+        f"""
+        SELECT quarter_id, ticker, anon_id, is_bfsi, is_demerger_queue,
+               disclosure_tier, coverage_flags, has_annual_report,
+               concall_count, has_investor_ppt, has_credit_rating,
+               budget_status, fact_sheet_tokens, dossier_tokens,
+               total_tokens, was_truncated, anonymized, leak_count,
+               leaks, fact_sheet_json, dossier_markdown,
+               section_tokens_json, warnings_json
+        FROM qualitative_dossiers
+        {where_clause}
+        ORDER BY anon_id ASC, ticker ASC
+        """,
+        params,
+    )
+    return _fetch_dicts(cursor)
+
+
+def load_anonymization_maps(
+    conn: duckdb.DuckDBPyConnection,
+    quarter_id: str,
+) -> list[dict[str, Any]]:
+    init_schema(conn)
+    cursor = conn.execute(
+        """
+        SELECT quarter_id, ticker, anon_id, company_name,
+               forward_map_json, reverse_map_json
+        FROM entity_anonymization_maps
+        WHERE quarter_id = ?
+        ORDER BY anon_id ASC, ticker ASC
+        """,
+        [quarter_id],
     )
     return _fetch_dicts(cursor)

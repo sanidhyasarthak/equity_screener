@@ -317,6 +317,8 @@ def test_duckdb_schema_and_idempotent_persistence(tmp_path: Path, settings) -> N
             "universe_exclusions",
             "pipeline_runs",
             "quant_metrics",
+            "entity_anonymization_maps",
+            "qualitative_dossiers",
         } == tables
 
         snapshot_cols = [row[0] for row in conn.execute("DESCRIBE universe_snapshots").fetchall()]
