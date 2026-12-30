@@ -261,3 +261,15 @@ quant:
   share_count_jump_flag_pct: 5.0
   price_jump_anomaly_pct: 20.0
   missing_pillar_penalty_score: 25.0
+
+qualitative:
+  token_budget_min: 25000
+  token_budget_max: 50000
+  max_concalls: 4
+  min_concalls_for_full_coverage: 2
+  pass1_keep_count: 20
+  finalist_count: 12
+  mlx_model: "mlx-community/Llama-3.3-70B-Instruct-6bit"
+  quote_fuzzy_threshold: 0.90
+  anonymize_entities: true
+  include_demerger_queue: true

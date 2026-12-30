@@ -129,11 +129,33 @@ class QuantConfig(BaseModel):
         return self
 
 
+class QualitativeConfig(BaseModel):
+    token_budget_min: int = Field(default=25000, ge=100)
+    token_budget_max: int = Field(default=50000, ge=100)
+    max_concalls: int = Field(default=4, ge=1)
+    min_concalls_for_full_coverage: int = Field(default=2, ge=0)
+    pass1_keep_count: int = Field(default=20, ge=1)
+    finalist_count: int = Field(default=12, ge=1)
+    mlx_model: str = "mlx-community/Llama-3.3-70B-Instruct-6bit"
+    quote_fuzzy_threshold: float = Field(default=0.90, ge=0.0, le=1.0)
+    anonymize_entities: bool = True
+    include_demerger_queue: bool = True
+
+    @model_validator(mode="after")
+    def validate_qualitative_bounds(self) -> QualitativeConfig:
+        if self.token_budget_min > self.token_budget_max:
+            raise ValueError("token_budget_min cannot exceed token_budget_max")
+        if self.finalist_count > self.pass1_keep_count:
+            raise ValueError("finalist_count cannot exceed pass1_keep_count")
+        return self
+
+
 class PipelineSettings(BaseModel):
     project: ProjectConfig = Field(default_factory=ProjectConfig)
     tapetide: TapetideConfig = Field(default_factory=TapetideConfig)
     universe: UniverseConfig = Field(default_factory=UniverseConfig)
     quant: QuantConfig = Field(default_factory=QuantConfig)
+    qualitative: QualitativeConfig = Field(default_factory=QualitativeConfig)
 
 
 def compute_quant_config_hash(cfg: QuantConfig) -> str:

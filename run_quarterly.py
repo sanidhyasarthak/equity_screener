@@ -13,6 +13,7 @@ from src.db import (
     diff_universe_snapshots,
     get_connection,
     load_ipo_watchlist,
+    load_qualitative_dossiers,
     load_quant_metrics,
     load_universe_snapshot,
 )
@@ -20,6 +21,11 @@ from src.ingestion.universe_builder import (
     UniverseBuildResult,
     build_universe,
     export_universe_csvs,
+)
+from src.qualitative.pipeline import (
+    QualitativePrepResult,
+    build_qualitative_dossiers,
+    export_qualitative_dossiers,
 )
 from src.quant.pipeline import (
     QuantBuildResult,
@@ -279,17 +285,82 @@ def _render_quant_summary(
         console.print(dq_table)
 
 
+def _render_dossiers_summary(
+    result: QualitativePrepResult,
+    db_path: Path,
+) -> None:
+    summary = result.summary_dict()
+
+    stats = Table(title=f"Stage 3 Dossier Summary — {result.quarter_id}")
+    stats.add_column("Metric", style="bold")
+    stats.add_column("Value", justify="right")
+
+    stats.add_row("As-Of Date", summary["as_of_date"])
+    stats.add_row("Source", summary["source"])
+    stats.add_row("Evaluated", str(summary["evaluated_count"]))
+    stats.add_row("  FULL Disclosure", str(summary["full_disclosure_count"]))
+    stats.add_row("  PARTIAL Disclosure", str(summary["partial_disclosure_count"]))
+    stats.add_row("  QUANT_ONLY_WATCH", str(summary["quant_only_watch_count"]))
+    stats.add_row("Within Token Budget", str(summary["within_budget_count"]))
+    stats.add_row("Below Min Budget", str(summary["below_min_budget_count"]))
+    stats.add_row("Truncated to Max", str(summary["truncated_count"]))
+    stats.add_row("Anonymization Leaks", str(summary["total_leaks"]))
+    stats.add_row(
+        "Min / Avg / Max Tokens",
+        (f"{summary['min_tokens']} / {summary['avg_tokens']} / {summary['max_tokens']}"),
+    )
+    console.print(stats)
+
+    if summary["provider_notes"]:
+        notes_table = Table(title="Dossier Provider Notes")
+        notes_table.add_column("Note", style="cyan")
+        for note in summary["provider_notes"][:20]:
+            notes_table.add_row(note)
+        console.print(notes_table)
+
+    conn = get_connection(db_path)
+    try:
+        rows = load_qualitative_dossiers(conn, result.quarter_id)
+    finally:
+        conn.close()
+
+    detail = Table(title=f"Prepared Dossiers ({len(rows)} persisted in {db_path})")
+    detail.add_column("Anon ID", style="cyan")
+    detail.add_column("Ticker")
+    detail.add_column("Tier")
+    detail.add_column("AR", justify="center")
+    detail.add_column("Calls", justify="right")
+    detail.add_column("PPT", justify="center")
+    detail.add_column("Tokens", justify="right")
+    detail.add_column("Budget")
+    detail.add_column("Leaks", justify="right")
+    for row in rows[:20]:
+        detail.add_row(
+            row["anon_id"],
+            row["ticker"],
+            row["disclosure_tier"],
+            "Y" if row["has_annual_report"] else "N",
+            str(row["concall_count"]),
+            "Y" if row["has_investor_ppt"] else "N",
+            f"{row['total_tokens']:,}",
+            row["budget_status"],
+            str(row["leak_count"]),
+        )
+    console.print(detail)
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "NSE Mid/Smallcap Equity Screener — Phase 1 Universe Builder & Phase 2 Quant Engine"
+            "NSE Mid/Smallcap Equity Screener — "
+            "Phase 1 Universe Builder, Phase 2 Quant Engine & Phase 3 Document Extraction"
         )
     )
     parser.add_argument(
         "--stage",
-        choices=["universe", "quant", "all"],
+        choices=["universe", "quant", "dossiers", "all"],
         default="universe",
-        help="Pipeline stage to execute (universe, quant, or all).",
+        help="Pipeline stage to execute (universe, quant, dossiers, or all).",
     )
     parser.add_argument(
         "--quarter",
@@ -359,6 +430,18 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Optional target shortlist pool size for Stage 2 quant screening.",
     )
+    parser.add_argument(
+        "--tickers",
+        dest="tickers",
+        default=None,
+        help="Optional comma-separated ticker filter for Stage 3 dossier preparation.",
+    )
+    parser.add_argument(
+        "--no-anonymize",
+        dest="no_anonymize",
+        action="store_true",
+        help="Disable entity anonymization when building Stage 3 qualitative dossiers.",
+    )
     return parser.parse_args()
 
 
@@ -413,6 +496,29 @@ def main() -> None:
             for label, path in q_exported.items():
                 console.print(f"Exported {label}: {path}")
         _render_quant_summary(q_result, db_path)
+
+    if args.stage in {"dossiers", "all"}:
+        ticker_filter = (
+            [t.strip().upper() for t in args.tickers.split(",") if t.strip()]
+            if args.tickers
+            else None
+        )
+        d_result = build_qualitative_dossiers(
+            quarter_id=args.quarter,
+            settings=settings,
+            source=args.source,
+            as_of_date=as_of,
+            local_dir=local_dir,
+            db_path=db_path,
+            tickers=ticker_filter,
+            anonymize=False if args.no_anonymize else None,
+            force_refresh=args.refresh,
+        )
+        if args.export_dir:
+            d_exported = export_qualitative_dossiers(d_result, Path(args.export_dir))
+            for label, path in d_exported.items():
+                console.print(f"Exported {label}: {path}")
+        _render_dossiers_summary(d_result, db_path)
 
 
 if __name__ == "__main__":

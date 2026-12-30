@@ -15,6 +15,7 @@ NSE_CORP_ACTIONS_API_URL = "https://www.nseindia.com/api/corporates-corporateAct
 NSE_SHAREHOLDING_API_URL = "https://www.nseindia.com/api/corporate-share-holdings-master"
 NSE_FINANCIAL_RESULTS_API_URL = "https://www.nseindia.com/api/corporates-financial-results"
 NSE_ANNOUNCEMENTS_API_URL = "https://www.nseindia.com/api/corporate-announcements"
+NSE_ANNUAL_REPORTS_API_URL = "https://www.nseindia.com/api/annual-reports"
 
 DEFAULT_HEADERS = {
     "User-Agent": (
@@ -368,3 +369,52 @@ class ExchangeFilingsClient:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         cache_path.write_text(json.dumps(out), encoding="utf-8")
         return out
+
+    def fetch_annual_reports(
+        self,
+        ticker: str,
+        cache_dir: Path,
+        *,
+        force_refresh: bool = False,
+    ) -> list[dict[str, Any]]:
+        symbol = ticker.strip().upper()
+        cache_path = cache_dir / "annual_reports" / f"{symbol}.json"
+        if cache_path.exists() and not force_refresh:
+            payload = json.loads(cache_path.read_text(encoding="utf-8"))
+            return (
+                [item for item in payload if isinstance(item, dict)]
+                if isinstance(payload, list)
+                else []
+            )
+        payload = self._get_json(
+            NSE_ANNUAL_REPORTS_API_URL,
+            {"index": "equities", "symbol": symbol},
+        )
+        rows = (
+            payload
+            if isinstance(payload, list)
+            else (payload.get("data") if isinstance(payload, dict) else [])
+        )
+        out = [item for item in rows if isinstance(item, dict)] if isinstance(rows, list) else []
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        cache_path.write_text(json.dumps(out), encoding="utf-8")
+        return out
+
+    def download_document(
+        self,
+        url: str,
+        dest_path: Path,
+        *,
+        force_refresh: bool = False,
+    ) -> Path | None:
+        if dest_path.exists() and not force_refresh:
+            return dest_path
+        clean_url = (url or "").strip()
+        if not clean_url:
+            return None
+        resp = self._request(clean_url, allow_404=True)
+        if resp is None or not resp.content:
+            return None
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        dest_path.write_bytes(resp.content)
+        return dest_path

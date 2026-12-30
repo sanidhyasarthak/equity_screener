@@ -17,6 +17,12 @@ from src.utils import parse_date, parse_float, parse_int
 
 MCP_PROTOCOL_VERSION = "2025-06-18"
 _NUMERIC_SYMBOL_RE = re.compile(r"^\d+$")
+_SAFE_DOC_ID_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def _safe_doc_id(document_id: str) -> str:
+    cleaned = _SAFE_DOC_ID_RE.sub("_", document_id.strip()).strip("_")
+    return cleaned or "document"
 
 
 class TapetideError(RuntimeError):
@@ -274,6 +280,16 @@ class TapetideClient(Protocol):
         as_of: date | None = None,
     ) -> dict[str, Any]: ...
 
+    def list_company_documents(
+        self,
+        ticker: str,
+        *,
+        doc_types: list[str] | None = None,
+        limit: int = 20,
+    ) -> dict[str, Any]: ...
+
+    def read_document(self, document_id: str) -> dict[str, Any]: ...
+
     def close(self) -> None: ...
 
 
@@ -385,6 +401,34 @@ class StubTapetideClient:
         symbol = ticker.strip().upper()
         path = self.fixture_dir / "lender_metrics" / f"{symbol}.json"
         return self._load_json(path, f"get_lender_metrics({symbol})")
+
+    def list_company_documents(
+        self,
+        ticker: str,
+        *,
+        doc_types: list[str] | None = None,
+        limit: int = 20,
+    ) -> dict[str, Any]:
+        symbol = ticker.strip().upper()
+        path = self.fixture_dir / "documents" / f"{symbol}_list.json"
+        payload = self._load_json(path, f"list_company_documents({symbol})")
+        if doc_types is not None and isinstance(payload.get("documents"), list):
+            allowed = {dt.strip().lower() for dt in doc_types if dt.strip()}
+            filtered = [
+                item
+                for item in payload["documents"]
+                if isinstance(item, dict)
+                and str(item.get("doc_type") or item.get("type") or "").strip().lower() in allowed
+            ]
+            return {**payload, "documents": filtered[:limit]}
+        if isinstance(payload.get("documents"), list):
+            return {**payload, "documents": payload["documents"][:limit]}
+        return payload
+
+    def read_document(self, document_id: str) -> dict[str, Any]:
+        safe_id = _safe_doc_id(document_id)
+        path = self.fixture_dir / "documents" / f"{safe_id}.json"
+        return self._load_json(path, f"read_document({document_id})")
 
     def close(self) -> None:
         return None
@@ -665,6 +709,29 @@ class TapetideMCPClient:
         self._write_cache(self._fixture_dir / "lender_metrics" / f"{symbol}.json", payload)
         return payload
 
+    def list_company_documents(
+        self,
+        ticker: str,
+        *,
+        doc_types: list[str] | None = None,
+        limit: int = 20,
+    ) -> dict[str, Any]:
+        symbol = ticker.strip().upper()
+        args: dict[str, Any] = {"symbol": symbol, "limit": limit}
+        if doc_types is not None:
+            args["doc_types"] = doc_types
+        payload = self.call_tool("list_company_documents", args)
+        self._write_cache(self._fixture_dir / "documents" / f"{symbol}_list.json", payload)
+        return payload
+
+    def read_document(self, document_id: str) -> dict[str, Any]:
+        payload = self.call_tool("read_document", {"document_id": document_id})
+        self._write_cache(
+            self._fixture_dir / "documents" / f"{_safe_doc_id(document_id)}.json",
+            payload,
+        )
+        return payload
+
     def close(self) -> None:
         if self._owns_client:
             self._client.close()
@@ -860,6 +927,29 @@ class TapetideRESTClient:
             params["as_of"] = as_of.isoformat()
         payload = self._get(f"/v1/stocks/{symbol}/lender-metrics", params=params)
         self._write_cache(self._fixture_dir / "lender_metrics" / f"{symbol}.json", payload)
+        return payload
+
+    def list_company_documents(
+        self,
+        ticker: str,
+        *,
+        doc_types: list[str] | None = None,
+        limit: int = 20,
+    ) -> dict[str, Any]:
+        symbol = ticker.strip().upper()
+        params: dict[str, Any] = {"limit": limit}
+        if doc_types:
+            params["doc_types"] = ",".join(doc_types)
+        payload = self._get(f"/v1/stocks/{symbol}/documents", params=params)
+        self._write_cache(self._fixture_dir / "documents" / f"{symbol}_list.json", payload)
+        return payload
+
+    def read_document(self, document_id: str) -> dict[str, Any]:
+        payload = self._get(f"/v1/documents/{document_id}")
+        self._write_cache(
+            self._fixture_dir / "documents" / f"{_safe_doc_id(document_id)}.json",
+            payload,
+        )
         return payload
 
     def close(self) -> None:

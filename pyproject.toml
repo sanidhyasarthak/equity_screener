@@ -1,7 +1,7 @@
 [project]
 name = "equity-screener"
 version = "0.1.0"
-description = "NSE Mid/Smallcap Equity Screener — Phase 1 Universe Builder & Phase 2 Quant Engine"
+description = "NSE Mid/Smallcap Equity Screener — Phase 1 Universe Builder, Phase 2 Quant Engine & Phase 3 Document Extraction"
 requires-python = ">=3.12"
 dependencies = [
     "duckdb>=1.1",
@@ -10,6 +10,12 @@ dependencies = [
     "pyyaml>=6.0",
     "openpyxl>=3.1",
     "rich>=13.9",
+]
+
+[project.optional-dependencies]
+qualitative = [
+    "pymupdf>=1.24",
+    "mlx-lm>=0.20",
 ]
 
 [dependency-groups]
