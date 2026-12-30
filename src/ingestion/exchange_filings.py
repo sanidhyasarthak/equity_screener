@@ -8,6 +8,9 @@ from typing import Any
 
 import httpx
 
+from src.utils import parse_date
+
+NSE_HOME_URL = "https://www.nseindia.com"
 NSE_CORP_ACTIONS_API_URL = "https://www.nseindia.com/api/corporates-corporateActions"
 NSE_SHAREHOLDING_API_URL = "https://www.nseindia.com/api/corporate-share-holdings-master"
 NSE_FINANCIAL_RESULTS_API_URL = "https://www.nseindia.com/api/corporates-financial-results"
@@ -21,6 +24,7 @@ DEFAULT_HEADERS = {
     ),
     "Accept": "application/json, text/plain, */*",
     "Accept-Language": "en-US,en;q=0.9",
+    "Referer": "https://www.nseindia.com/",
     "Connection": "keep-alive",
 }
 
@@ -50,12 +54,61 @@ def _normalize_corp_action_rows(payload: Any) -> list[dict[str, Any]]:
     return out
 
 
+def _is_annual_filing_row(item: dict[str, Any]) -> bool:
+    from_dt = parse_date(item.get("fromDate") or item.get("from_date"))
+    to_dt = parse_date(item.get("toDate") or item.get("to_date"))
+    if from_dt is not None and to_dt is not None and (to_dt - from_dt).days >= 300:
+        return True
+    period_text = (
+        f"{item.get('period') or ''} {item.get('filingType') or ''} {item.get('periodType') or ''}"
+    ).lower()
+    if any(tok in period_text for tok in ("annual", "yearly", "12 month", "12m")):
+        return True
+    audited = str(item.get("audited") or "").strip().lower()
+    return audited in {"audited", "true", "yes"} and "quarter" not in period_text
+
+
+def _select_xbrl_urls(
+    rows: list[Any],
+    *,
+    consolidated: bool,
+    max_filings: int = 1,
+) -> list[str]:
+    target_token = "consolidated" if consolidated else "standalone"
+    explicit_annual: list[str] = []
+    explicit_other: list[str] = []
+    unlabeled_annual: list[str] = []
+    unlabeled_other: list[str] = []
+
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        candidate = str(item.get("xbrl") or item.get("xbrlUrl") or "").strip()
+        if not candidate or candidate.lower() in {"-", "na", "null"}:
+            continue
+        row_basis = str(item.get("consolidated") or item.get("basis") or "").strip().lower()
+        is_annual = _is_annual_filing_row(item)
+        if target_token in row_basis:
+            (explicit_annual if is_annual else explicit_other).append(candidate)
+        elif row_basis == "":
+            (unlabeled_annual if is_annual else unlabeled_other).append(candidate)
+
+    ordered = (
+        [*explicit_annual, *explicit_other]
+        if (explicit_annual or explicit_other)
+        else [*unlabeled_annual, *unlabeled_other]
+    )
+    deduped = list(dict.fromkeys(ordered))
+    return deduped[: max(0, max_filings)]
+
+
 class ExchangeFilingsClient:
     def __init__(
         self,
         timeout: float = 20.0,
         max_retries: int = 3,
         backoff_seconds: float = 0.8,
+        rate_limit_seconds: float | None = None,
         client: httpx.Client | None = None,
     ) -> None:
         self._owns_client = client is None
@@ -66,6 +119,11 @@ class ExchangeFilingsClient:
         )
         self._max_retries = max_retries
         self._backoff_seconds = backoff_seconds
+        self._rate_limit_seconds = (
+            (0.4 if client is None else 0.0) if rate_limit_seconds is None else rate_limit_seconds
+        )
+        self._last_call_ts = 0.0
+        self._session_warmed = not self._owns_client
 
     def close(self) -> None:
         if self._owns_client:
@@ -77,6 +135,24 @@ class ExchangeFilingsClient:
     def __exit__(self, *_: object) -> None:
         self.close()
 
+    def _throttle(self) -> None:
+        if self._rate_limit_seconds <= 0:
+            return
+        elapsed = time.monotonic() - self._last_call_ts
+        if elapsed < self._rate_limit_seconds:
+            time.sleep(self._rate_limit_seconds - elapsed)
+        self._last_call_ts = time.monotonic()
+
+    def _ensure_session(self, *, force: bool = False) -> None:
+        if not self._owns_client or (self._session_warmed and not force):
+            return
+        self._throttle()
+        try:
+            self._client.get(NSE_HOME_URL, headers=DEFAULT_HEADERS)
+        except httpx.HTTPError:
+            return
+        self._session_warmed = True
+
     def _request(
         self,
         url: str,
@@ -84,12 +160,19 @@ class ExchangeFilingsClient:
         params: dict[str, Any] | None = None,
         allow_404: bool = False,
     ) -> httpx.Response | None:
+        self._ensure_session()
         last_error: Exception | None = None
+        rewarmed = False
         for attempt in range(self._max_retries):
+            self._throttle()
             try:
                 resp = self._client.get(url, params=params, headers=DEFAULT_HEADERS)
                 if allow_404 and resp.status_code == 404:
                     return None
+                if resp.status_code in {401, 403} and self._owns_client and not rewarmed:
+                    rewarmed = True
+                    self._ensure_session(force=True)
+                    continue
                 if resp.status_code in {429, 500, 502, 503, 504}:
                     last_error = ExchangeFilingsError(f"HTTP {resp.status_code} for {url}")
                     time.sleep(self._backoff_seconds * (2**attempt))
@@ -188,11 +271,40 @@ class ExchangeFilingsClient:
         consolidated: bool = True,
         force_refresh: bool = False,
     ) -> str | None:
+        files = self.fetch_financial_xbrl_files(
+            ticker,
+            cache_dir,
+            consolidated=consolidated,
+            max_filings=1,
+            force_refresh=force_refresh,
+        )
+        return files[0] if files else None
+
+    def fetch_financial_xbrl_files(
+        self,
+        ticker: str,
+        cache_dir: Path,
+        *,
+        consolidated: bool = True,
+        max_filings: int = 4,
+        force_refresh: bool = False,
+    ) -> list[str]:
         symbol = ticker.strip().upper()
         basis = "CONSOLIDATED" if consolidated else "STANDALONE"
-        cache_path = cache_dir / "xbrl" / f"{symbol}_{basis}.xml"
-        if cache_path.exists() and not force_refresh:
-            return cache_path.read_text(encoding="utf-8")
+        xbrl_dir = cache_dir / "xbrl"
+        primary_path = xbrl_dir / f"{symbol}_{basis}.xml"
+
+        if not force_refresh:
+            cached: list[str] = []
+            for idx in range(max_filings):
+                path = primary_path if idx == 0 else xbrl_dir / f"{symbol}_{basis}_{idx}.xml"
+                if path.exists():
+                    cached.append(path.read_text(encoding="utf-8"))
+                elif idx == 0:
+                    break
+            if cached:
+                return cached
+
         payload = self._get_json(
             NSE_FINANCIAL_RESULTS_API_URL,
             {"index": "equities", "symbol": symbol},
@@ -203,32 +315,22 @@ class ExchangeFilingsClient:
             else (payload.get("data") if isinstance(payload, dict) else [])
         )
         if not isinstance(rows, list):
-            return None
-        target_token = "consolidated" if consolidated else "standalone"
-        fallback_url = ""
-        selected_url = ""
-        for item in rows:
-            if not isinstance(item, dict):
+            return []
+        urls = _select_xbrl_urls(rows, consolidated=consolidated, max_filings=max_filings)
+        if not urls:
+            return []
+
+        results: list[str] = []
+        xbrl_dir.mkdir(parents=True, exist_ok=True)
+        for idx, url in enumerate(urls):
+            resp = self._request(url, allow_404=True)
+            if resp is None:
                 continue
-            candidate = str(item.get("xbrl") or item.get("xbrlUrl") or "").strip()
-            if not candidate or candidate.lower() in {"-", "na", "null"}:
-                continue
-            if not fallback_url:
-                fallback_url = candidate
-            row_basis = str(item.get("consolidated") or item.get("basis") or "").strip().lower()
-            if target_token in row_basis:
-                selected_url = candidate
-                break
-        final_url = selected_url or fallback_url
-        if not final_url:
-            return None
-        resp = self._request(final_url, allow_404=True)
-        if resp is None:
-            return None
-        xml_text = resp.text
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        cache_path.write_text(xml_text, encoding="utf-8")
-        return xml_text
+            xml_text = resp.text
+            out_path = primary_path if idx == 0 else xbrl_dir / f"{symbol}_{basis}_{idx}.xml"
+            out_path.write_text(xml_text, encoding="utf-8")
+            results.append(xml_text)
+        return results
 
     def fetch_announcements(
         self,

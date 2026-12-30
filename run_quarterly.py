@@ -191,6 +191,7 @@ def _render_quant_summary(
     stats.add_row("Demerger Queue", str(summary["demerger_queue_count"]))
     stats.add_row("Subsidiary Divergence Flags", str(summary["subsidiary_divergence_count"]))
     stats.add_row("Governance Dilution Flags", str(summary["governance_dilution_count"]))
+    stats.add_row("NDU Encumbrance Flags", str(summary["ndu_encumbrance_count"]))
     stats.add_row("CWIP ROCE Exempt", str(summary["cwip_roce_exempt_count"]))
     stats.add_row("Missing Forensic Coverage", str(summary["missing_forensic_coverage_count"]))
     console.print(stats)
@@ -397,15 +398,15 @@ def main() -> None:
         )
 
     if args.stage in {"quant", "all"}:
-        quant_source = "hybrid" if args.source == "nse" else args.source
         q_result = run_quant_screen(
             quarter_id=args.quarter,
             settings=settings,
-            source=quant_source,
+            source=args.source,
             as_of_date=as_of,
             local_dir=local_dir,
             db_path=db_path,
             target_pool_size=args.target_pool,
+            force_refresh=args.refresh,
         )
         if args.export_dir:
             q_exported = export_quant_csvs(q_result, Path(args.export_dir))

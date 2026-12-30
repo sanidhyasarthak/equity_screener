@@ -29,6 +29,7 @@ class QuantMetricRow(BaseModel):
     pending_dilution_pct: float = 0.0
     equity_raises_3y: int = 0
     governance_dilution_flag: bool = False
+    ndu_encumbrance_flag: bool = False
     subsidiary_divergence_flag: bool = False
     debt_divergence_pct: float | None = None
     cash_divergence_pct: float | None = None
@@ -355,6 +356,7 @@ def _base_row_kwargs(
         "pending_dilution_pct": guard.pending_dilution_pct,
         "equity_raises_3y": guard.equity_raises_3y,
         "governance_dilution_flag": guard.governance_dilution_flag,
+        "ndu_encumbrance_flag": guard.ndu_encumbrance_flag,
         "subsidiary_divergence_flag": guard.subsidiary_divergence_flag,
         "debt_divergence_pct": guard.debt_divergence_pct,
         "cash_divergence_pct": guard.cash_divergence_pct,
@@ -388,7 +390,10 @@ def _score_track(
             if is_bfsi
             else _extract_non_bfsi_raw_pillars(comp, guard)
         )
-        sector_by_ticker[t] = comp.sector
+        if is_bfsi and comp.sector.strip().lower() == "financial services":
+            sector_by_ticker[t] = f"{comp.sector}::{classify_bfsi_subsector(comp)}"
+        else:
+            sector_by_ticker[t] = comp.sector
         cwip_exempt_by_ticker[t] = guard.cwip_roce_exempt
 
     if is_bfsi:

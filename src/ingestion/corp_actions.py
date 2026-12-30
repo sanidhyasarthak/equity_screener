@@ -628,6 +628,7 @@ def load_corp_actions_for_universe(
     exchange_client: ExchangeFilingsClient | None = None,
     local_dir: Path | None = None,
     cache_dir: Path | None = None,
+    force_refresh: bool = False,
 ) -> tuple[dict[str, CorporateActionsSummary], list[str]]:
     summaries: dict[str, CorporateActionsSummary] = {}
     notes: list[str] = []
@@ -707,20 +708,32 @@ def load_corp_actions_for_universe(
             if not events:
                 try:
                     events = exchange_client.fetch_corporate_actions(
-                        ticker, from_date, as_of_date, cache_dir
+                        ticker,
+                        from_date,
+                        as_of_date,
+                        cache_dir,
+                        force_refresh=force_refresh,
                     )
                 except Exception as exc:
                     notes.append(f"EXCHANGE_CORP_ACTIONS_MISS:{ticker}:{exc}")
             if not announcements:
                 try:
                     announcements = exchange_client.fetch_announcements(
-                        ticker, from_date, as_of_date, cache_dir
+                        ticker,
+                        from_date,
+                        as_of_date,
+                        cache_dir,
+                        force_refresh=force_refresh,
                     )
                 except Exception as exc:
                     notes.append(f"EXCHANGE_ANNOUNCEMENTS_MISS:{ticker}:{exc}")
             if shp_info is None or shp_info.basic_shares <= 0.0:
                 try:
-                    xml_text = exchange_client.fetch_shareholding_xbrl(ticker, cache_dir)
+                    xml_text = exchange_client.fetch_shareholding_xbrl(
+                        ticker,
+                        cache_dir,
+                        force_refresh=force_refresh,
+                    )
                     if xml_text:
                         xml_info = parse_shareholding_xbrl_xml(xml_text, ticker=ticker)
                         if shp_info is None:

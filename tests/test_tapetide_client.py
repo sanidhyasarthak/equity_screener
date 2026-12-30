@@ -421,12 +421,21 @@ def test_exchange_filings_client_fetches_and_caches(tmp_path: Path) -> None:
                 json=[
                     {
                         "consolidated": "Consolidated",
+                        "period": "Quarterly",
+                        "xbrl": "https://nsearchives.nseindia.com/fin/TEST_Q.xml",
+                    },
+                    {
+                        "consolidated": "Consolidated",
+                        "fromDate": "01-Apr-2023",
+                        "toDate": "31-Mar-2024",
                         "xbrl": "https://nsearchives.nseindia.com/fin/TEST.xml",
-                    }
+                    },
                 ],
             )
         if "fin/TEST.xml" in str(request.url):
             return httpx.Response(200, text="<xbrli:xbrl><Revenue/></xbrli:xbrl>")
+        if "fin/TEST_Q.xml" in str(request.url):
+            return httpx.Response(200, text="<xbrli:xbrl><QuarterRevenue/></xbrli:xbrl>")
         if "corporate-announcements" in str(request.url):
             return httpx.Response(200, json=[{"an_dt": "2026-01-01", "desc": "Unmodified opinion"}])
         return httpx.Response(404)
@@ -439,11 +448,24 @@ def test_exchange_filings_client_fetches_and_caches(tmp_path: Path) -> None:
         assert ca[0]["purpose"] == "Demerger of Specialty Unit"
         assert ef.fetch_shareholding_xbrl("TEST", tmp_path) == "<xbrli:xbrl/>"
         assert ef.fetch_financial_xbrl("TEST", tmp_path) == "<xbrli:xbrl><Revenue/></xbrli:xbrl>"
+        assert ef.fetch_financial_xbrl("TEST", tmp_path, consolidated=False) is None
+        files = ef.fetch_financial_xbrl_files(
+            "TEST",
+            tmp_path,
+            consolidated=True,
+            max_filings=2,
+            force_refresh=True,
+        )
+        assert files == [
+            "<xbrli:xbrl><Revenue/></xbrli:xbrl>",
+            "<xbrli:xbrl><QuarterRevenue/></xbrli:xbrl>",
+        ]
         anns = ef.fetch_announcements("TEST", date(2024, 1, 1), date(2026, 12, 21), tmp_path)
         assert len(anns) == 1
         assert (tmp_path / "corp_actions" / "TEST.json").exists()
         assert (tmp_path / "shareholding_xbrl" / "TEST.xml").exists()
         assert (tmp_path / "xbrl" / "TEST_CONSOLIDATED.xml").exists()
+        assert (tmp_path / "xbrl" / "TEST_CONSOLIDATED_1.xml").exists()
         assert (tmp_path / "announcements" / "TEST.json").exists()
     finally:
         http_client.close()

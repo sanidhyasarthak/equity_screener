@@ -374,3 +374,119 @@ def test_parse_auditor_flags_from_announcements() -> None:
     assert bad_flags.auditor_resigned is True
     assert bad_flags.qualified_opinion is True
     assert bad_flags.going_concern_doubt is True
+
+
+def test_ndu_encumbrance_flag_propagates_to_guard() -> None:
+    cfg = QuantConfig()
+    company = CompanyFundamentals(
+        ticker="NDUCO",
+        has_ndu_encumbrance=True,
+        standalone_periods=[
+            AnnualFinancialPeriod(
+                period_label="FY24",
+                period_end=date(2024, 3, 31),
+                revenue=500.0,
+            )
+        ],
+    )
+    guard = evaluate_accounting_guards(company, cfg)
+    assert guard.ndu_encumbrance_flag is True
+    assert "NDU_ENCUMBRANCE_CHECK" in guard.flags
+
+
+def test_screener_and_tapetide_field_matching_no_collisions() -> None:
+    from src.ingestion.fundamentals import _merge_xbrl_into_map, parse_tapetide_financials
+    from src.ingestion.screener_adapter import parse_screener_csv
+
+    comp = parse_screener_csv(
+        "\n".join(
+            [
+                "PROFIT & LOSS",
+                "Report Date,Mar 2024",
+                "Sales +,1000",
+                "Operating Profit +,220",
+                "Operating Profit Margin,22",
+                "Net Profit,140",
+                "BALANCE SHEET",
+                "Report Date,Mar 2024",
+                "Borrowings,150",
+                "Debtors,95",
+                "Cash & Bank,200",
+                "Gross Block,600",
+                "CASH FLOW",
+                "Report Date,Mar 2024",
+                "Cash from Operating Activity,180",
+                "Fixed Assets Purchased,75",
+                "RATIOS",
+                "Report Date,Mar 2024",
+                "Debtor Days,35",
+            ]
+        ),
+        "COLLIDE",
+    )
+    p = comp.consolidated_periods[-1]
+    assert p.ebitda == pytest.approx(220.0)
+    assert p.debt == pytest.approx(150.0)
+    assert p.receivables == pytest.approx(95.0)
+    assert p.cash == pytest.approx(200.0)
+    assert p.gross_block == pytest.approx(600.0)
+    assert p.cfo == pytest.approx(180.0)
+    assert p.capex == pytest.approx(75.0)
+    assert p.receivable_days == pytest.approx(35.0)
+
+    tp_periods = parse_tapetide_financials(
+        {
+            "data": [
+                {
+                    "section": "profit_loss",
+                    "data": {
+                        "Operating Profit": {"Mar 2024": 250},
+                        "Operating Profit Margin": {"Mar 2024": 25},
+                    },
+                },
+                {
+                    "section": "balance_sheet",
+                    "data": {
+                        "Borrowings": {"Mar 2024": 100},
+                        "Debtors": {"Mar 2024": 60},
+                        "Equity Share Capital": {"Mar 2024": 20},
+                        "Reserves": {"Mar 2024": 480},
+                    },
+                },
+            ]
+        }
+    )
+    assert tp_periods[-1].ebitda == pytest.approx(250.0)
+    assert tp_periods[-1].debt == pytest.approx(100.0)
+    assert tp_periods[-1].receivables == pytest.approx(60.0)
+    assert tp_periods[-1].equity == pytest.approx(500.0)
+
+    consol_xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <xbrli:xbrl xmlns:xbrli="http://www.xbrl.org/2003/instance"
+                xmlns:in-bse-fin="http://www.bseindia.com/xbrl/fin/2020-03-31/in-bse-fin">
+      <xbrli:context id="FY24D">
+        <xbrli:period>
+          <xbrli:startDate>2023-04-01</xbrli:startDate>
+          <xbrli:endDate>2024-03-31</xbrli:endDate>
+        </xbrli:period>
+      </xbrli:context>
+      <xbrli:context id="Q4D">
+        <xbrli:period>
+          <xbrli:startDate>2024-01-01</xbrli:startDate>
+          <xbrli:endDate>2024-03-31</xbrli:endDate>
+        </xbrli:period>
+      </xbrli:context>
+      <in-bse-fin:NatureOfReportStandaloneConsolidated>
+        Consolidated
+      </in-bse-fin:NatureOfReportStandaloneConsolidated>
+      <in-bse-fin:RevenueFromOperations contextRef="FY24D">1200</in-bse-fin:RevenueFromOperations>
+      <in-bse-fin:RevenueFromOperations contextRef="Q4D">350</in-bse-fin:RevenueFromOperations>
+    </xbrli:xbrl>
+    """
+    stand_xml = consol_xml.replace("Consolidated", "Standalone").replace("350", "200")
+    xmap: dict[str, CompanyFundamentals] = {}
+    _merge_xbrl_into_map(xmap, "NOQMIX", consol_xml, filename_hint="NOQMIX_CONSOLIDATED")
+    _merge_xbrl_into_map(xmap, "NOQMIX", stand_xml, filename_hint="NOQMIX_STANDALONE")
+    assert len(xmap["NOQMIX"].quarterly_periods) == 1
+    assert xmap["NOQMIX"].quarterly_periods[0].revenue == pytest.approx(350.0)
+    assert len(xmap["NOQMIX"].standalone_periods) == 1

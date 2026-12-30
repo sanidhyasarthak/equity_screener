@@ -64,6 +64,7 @@ class QuantBuildResult(BaseModel):
                 1 for m in self.metrics if m.subsidiary_divergence_flag
             ),
             "governance_dilution_count": sum(1 for m in self.metrics if m.governance_dilution_flag),
+            "ndu_encumbrance_count": sum(1 for m in self.metrics if m.ndu_encumbrance_flag),
             "cwip_roce_exempt_count": sum(1 for m in self.metrics if m.cwip_roce_exempt),
             "missing_forensic_coverage_count": sum(
                 1 for m in self.metrics if bool(m.data_coverage_flags)
@@ -133,8 +134,13 @@ def run_quant_screen(
     db_path: Path | str | None = None,
     target_pool_size: int | None = None,
     persist: bool = True,
+    force_refresh: bool = False,
     exchange_client: ExchangeFilingsClient | None = None,
 ) -> QuantBuildResult:
+    if source not in {"hybrid", "nse", "tapetide", "local"}:
+        raise ValueError(
+            f"Unsupported source: {source!r} (expected 'hybrid', 'nse', 'tapetide', or 'local')"
+        )
     effective_date = as_of_date or date.today()
     resolved_db = Path(db_path) if db_path is not None else Path(settings.project.db_path)
     config_hash = compute_quant_config_hash(settings.quant)
@@ -157,24 +163,32 @@ def run_quant_screen(
     freeze_warnings = check_quant_freeze(prev_run, quarter_id, config_hash)
 
     tapetide_client = None
+    owned_exchange_client: ExchangeFilingsClient | None = None
+    active_exchange_client = exchange_client
     notes: list[str] = list(freeze_warnings)
     try:
         if source in {"hybrid", "tapetide"}:
             tapetide_client = create_tapetide_client(settings.tapetide)
+        if active_exchange_client is None and source in {"hybrid", "nse"}:
+            owned_exchange_client = ExchangeFilingsClient()
+            active_exchange_client = owned_exchange_client
         companies, load_notes = load_fundamentals_for_universe(
             universe_rows,
             source=source,
             as_of_date=effective_date,
             settings=settings,
             tapetide_client=tapetide_client,
-            exchange_client=exchange_client,
+            exchange_client=active_exchange_client,
             local_dir=local_dir,
-            cache_dir=cache_dir if exchange_client is not None else None,
+            cache_dir=cache_dir,
+            force_refresh=force_refresh,
         )
         notes.extend(load_notes)
     finally:
         if tapetide_client is not None:
             tapetide_client.close()
+        if owned_exchange_client is not None:
+            owned_exchange_client.close()
 
     metrics = score_fundamentals(
         quarter_id,
