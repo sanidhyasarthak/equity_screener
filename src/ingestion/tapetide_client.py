@@ -75,9 +75,18 @@ def parse_screen_stocks_response(
     *,
     nse_only: bool = True,
 ) -> tuple[list[TapetideScreenerRow], int]:
-    raw_rows = payload.get("results") or []
+    raw_rows = payload.get("results")
+    if not isinstance(raw_rows, list):
+        raw_rows = payload.get("data")
+    if not isinstance(raw_rows, list):
+        raw_rows = []
+    meta = payload.get("meta")
+    meta = meta if isinstance(meta, dict) else {}
     total = parse_int(
-        payload.get("total_results") or (payload.get("meta") or {}).get("total") or len(raw_rows)
+        payload.get("total_results")
+        or meta.get("total_matches")
+        or meta.get("total")
+        or len(raw_rows)
     )
     rows: list[TapetideScreenerRow] = []
     for item in raw_rows:
@@ -92,11 +101,18 @@ def parse_screen_stocks_response(
         cols = raw_cols if isinstance(raw_cols, dict) else {}
         mcap_cr = parse_float(cols.get("rs.cr._mar_cap"))
         if mcap_cr is None:
+            mcap_cr = parse_float(item.get("market_cap_cr"))
+        if mcap_cr is None:
             mcap_cr = parse_float(item.get("market_cap"))
         cmp_val = parse_float(cols.get("rs._cmp"))
         if cmp_val is None:
+            cmp_val = parse_float(item.get("ltp"))
+        if cmp_val is None:
             cmp_val = parse_float(item.get("cmp"))
         comp_id_raw = item.get("company_id")
+        rank_raw = item.get("mcap_rank")
+        if rank_raw is None:
+            rank_raw = item.get("rank")
         rows.append(
             TapetideScreenerRow(
                 company_id=parse_int(comp_id_raw) if comp_id_raw is not None else None,
@@ -104,7 +120,7 @@ def parse_screen_stocks_response(
                 symbol=symbol,
                 mcap_cr=mcap_cr,
                 cmp=cmp_val,
-                mcap_rank=parse_int(item.get("mcap_rank")) if item.get("mcap_rank") else None,
+                mcap_rank=parse_int(rank_raw) if rank_raw is not None else None,
             )
         )
     return rows, total
@@ -525,7 +541,11 @@ class _BaseLiveTapetideClient:
 
         for page in range(1, max_pages + 1):
             payload = fetch_page(page, page_size)
-            raw_page = payload.get("results") or []
+            raw_page = payload.get("results")
+            if not isinstance(raw_page, list):
+                raw_page = payload.get("data")
+            if not isinstance(raw_page, list):
+                raw_page = []
             if not raw_page:
                 break
             raw_fetched += len(raw_page)
@@ -536,7 +556,13 @@ class _BaseLiveTapetideClient:
                     collected_nse.append(row)
             if total_results > 0 and raw_fetched >= total_results:
                 break
-            if len(raw_page) < page_size or len(collected_nse) >= max_rank:
+            if len(collected_nse) >= max_rank:
+                break
+            meta = payload.get("meta")
+            if isinstance(meta, dict) and "next_cursor" in meta:
+                if meta.get("next_cursor") is None:
+                    break
+            elif len(raw_page) < page_size:
                 break
 
         if collected_nse and all(r.mcap_rank is not None for r in collected_nse):
@@ -931,6 +957,14 @@ class TapetideRESTClient(_BaseLiveTapetideClient):
                 ) from exc
             if not isinstance(parsed, dict):
                 raise TapetideError(f"Tapetide REST GET {path} returned non-object JSON payload")
+            notice = parsed.get("notice")
+            if (
+                isinstance(notice, dict)
+                and notice.get("code") == "api_access_not_in_plan"
+            ):
+                raise TapetideSubscriptionRequiredError(
+                    "Tapetide REST access is not included in this plan."
+                )
             return parsed
         raise TapetideError(f"Tapetide REST GET {path} failed: {last_error}")
 
@@ -940,17 +974,25 @@ class TapetideRESTClient(_BaseLiveTapetideClient):
         max_rank: int,
         page_size: int = 50,
     ) -> list[TapetideScreenerRow]:
+        cursor: str | None = None
+
+        def fetch_page(_page: int, limit: int) -> dict[str, Any]:
+            nonlocal cursor
+            params: dict[str, Any] = {
+                "query": "Market Capitalization > 0",
+                "sort": "Market Capitalization",
+                "order": "desc",
+                "limit": limit,
+            }
+            if cursor is not None:
+                params["cursor"] = cursor
+            payload = self._get("/v1/screens/fundamental", params=params)
+            meta = payload.get("meta")
+            cursor = meta.get("next_cursor") if isinstance(meta, dict) else None
+            return payload
+
         return self._screen_by_mcap_pages(
-            lambda page, limit: self._get(
-                "/v1/screener",
-                params={
-                    "query": "Market Capitalization > 0",
-                    "sort": "Market Capitalization",
-                    "order": "desc",
-                    "limit": limit,
-                    "page": page,
-                },
-            ),
+            fetch_page,
             min_rank,
             max_rank,
             page_size=page_size,
@@ -960,7 +1002,7 @@ class TapetideRESTClient(_BaseLiveTapetideClient):
         symbol = ticker.strip().upper()
         payload = self._cached_fetch(
             self._fixture_dir / "metadata" / f"{symbol}.json",
-            lambda: self._get("/v1/stocks/search", params={"query": symbol}),
+            lambda: self._get("/v1/stocks", params={"q": symbol}),
         )
         if isinstance(payload.get("data"), list):
             return parse_search_stocks_response(payload, symbol)
@@ -973,11 +1015,13 @@ class TapetideRESTClient(_BaseLiveTapetideClient):
         interval: str = "daily",
     ) -> list[TapetidePriceBar]:
         symbol = ticker.strip().upper()
+        if interval != "daily":
+            raise TapetideError("Tapetide REST price history currently supports daily data only.")
         payload = self._cached_fetch(
             self._fixture_dir / "prices" / f"{symbol}.json",
             lambda: self._get(
-                f"/v1/stocks/{quote(symbol, safe='')}/prices",
-                params={"days": days, "interval": interval},
+                f"/v1/stocks/{quote(symbol, safe='')}/price",
+                params={"days": days},
             ),
         )
         return parse_price_history_response(payload)
