@@ -46,8 +46,16 @@ def _build_daily_bars(start: date, count: int, price: float = 100.0, volume: int
 
 def test_tapetide_config_defaults_and_factory() -> None:
     settings = load_settings("config/settings.yaml")
-    assert settings.tapetide.mode == "stub"
-    assert isinstance(create_tapetide_client(settings.tapetide), StubTapetideClient)
+    configured_client_types = {
+        "stub": StubTapetideClient,
+        "mcp": TapetideMCPClient,
+        "rest": TapetideRESTClient,
+    }
+    assert isinstance(
+        create_tapetide_client(settings.tapetide),
+        configured_client_types[settings.tapetide.mode],
+    )
+    assert isinstance(create_tapetide_client(TapetideConfig()), StubTapetideClient)
     assert isinstance(
         create_tapetide_client(TapetideConfig(mode="mcp")),
         TapetideMCPClient,
@@ -82,6 +90,30 @@ def test_parse_screen_stocks_response_skips_numeric_bse_codes() -> None:
     assert rows[0].symbol == "RATEGAIN"
     assert rows[0].mcap_cr == pytest.approx(8200.0)
     assert rows[0].cmp == pytest.approx(700.5)
+
+
+def test_parse_current_tapetide_screen_response() -> None:
+    payload = {
+        "data": [
+            {
+                "symbol": "ASTRAL",
+                "name": "Astral Ltd",
+                "rank": 180,
+                "market_cap_cr": 49000,
+                "ltp": 1820,
+            }
+        ],
+        "meta": {"total_matches": 1, "next_cursor": None},
+    }
+
+    rows, total = parse_screen_stocks_response(payload)
+
+    assert total == 1
+    assert len(rows) == 1
+    assert rows[0].symbol == "ASTRAL"
+    assert rows[0].mcap_rank == 180
+    assert rows[0].mcap_cr == pytest.approx(49000)
+    assert rows[0].cmp == pytest.approx(1820)
 
 
 def test_parse_search_and_company_profile_responses() -> None:
@@ -360,21 +392,62 @@ def test_rest_client_authenticated_requests_and_cache(tmp_path: Path) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         seen_paths.append(request.url.path)
         assert request.headers.get("Authorization") == "Bearer rest-token"
-        if request.url.path == "/v1/screener":
+        if request.url.path == "/v1/screens/fundamental":
+            cursor = request.url.params.get("cursor")
+            assert request.url.params.get("query") == "Market Capitalization > 0"
+            assert request.url.params.get("sort") == "Market Capitalization"
+            assert request.url.params.get("order") == "desc"
+            assert request.url.params.get("limit") == "50"
+            if cursor is None:
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": [
+                            {
+                                "symbol": "ASTRAL",
+                                "name": "Astral Ltd",
+                                "rank": 180,
+                                "market_cap_cr": 49000,
+                                "ltp": 1820,
+                            }
+                        ],
+                        "meta": {"total_matches": 2, "next_cursor": "next-page"},
+                    },
+                )
             return httpx.Response(
                 200,
                 json={
-                    "total_results": 1,
-                    "results": [
+                    "data": [
                         {
-                            "symbol": "ASTRAL",
-                            "name": "Astral Ltd",
-                            "mcap_rank": 180,
-                            "columns": {"rs.cr._mar_cap": 49000, "rs._cmp": 1820},
+                            "symbol": "COFORGE",
+                            "name": "Coforge Ltd",
+                            "rank": 190,
+                            "market_cap_cr": 30000,
+                            "ltp": 6500,
                         }
                     ],
+                    "meta": {"total_matches": 2, "next_cursor": None},
                 },
             )
+        if request.url.path == "/v1/stocks":
+            assert request.url.params.get("q") == "ASTRAL"
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "symbol": "ASTRAL",
+                            "nse_symbol": "ASTRAL",
+                            "name": "Astral Ltd",
+                            "sector": "Industrials",
+                            "industry": "Building Materials",
+                        }
+                    ]
+                },
+            )
+        if request.url.path == "/v1/stocks/ASTRAL/price":
+            assert request.url.params.get("days") == "60"
+            return httpx.Response(200, json=_build_daily_bars(date(2026, 9, 1), 1))
         if request.url.path == "/v1/stocks/ASTRAL/financials":
             return httpx.Response(200, json={"data": []})
         return httpx.Response(404)
@@ -384,14 +457,47 @@ def test_rest_client_authenticated_requests_and_cache(tmp_path: Path) -> None:
     rest = TapetideRESTClient(cfg, token="rest-token", client=http_client)
     try:
         rows = rest.screen_by_mcap(150, 200)
-        assert len(rows) == 1
+        assert len(rows) == 2
         assert rows[0].symbol == "ASTRAL"
+        assert rows[1].symbol == "COFORGE"
+        meta = rest.get_stock_metadata("ASTRAL")
+        assert meta is not None
+        assert meta.name == "Astral Ltd"
+        bars = rest.get_price_history("ASTRAL", days=60)
+        assert len(bars) == 1
         fin = rest.get_financials("ASTRAL", basis="consolidated")
         assert fin == {"data": []}
         assert (tmp_path / "screen_stocks.json").exists()
+        assert (tmp_path / "metadata" / "ASTRAL.json").exists()
+        assert (tmp_path / "prices" / "ASTRAL.json").exists()
         assert (tmp_path / "financials" / "ASTRAL_consolidated.json").exists()
-        assert "/v1/screener" in seen_paths
+        assert seen_paths.count("/v1/screens/fundamental") == 2
+        assert "/v1/stocks" in seen_paths
+        assert "/v1/stocks/ASTRAL/price" in seen_paths
         assert "/v1/stocks/ASTRAL/financials" in seen_paths
+    finally:
+        http_client.close()
+
+
+def test_rest_client_rejects_plan_access_notice() -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "data": None,
+                "notice": {
+                    "code": "api_access_not_in_plan",
+                    "message": "REST access is not included in this plan.",
+                },
+            },
+        )
+
+    cfg = TapetideConfig(mode="rest", rate_limit_seconds=0.0)
+    http_client = httpx.Client(base_url=cfg.rest_base_url, transport=httpx.MockTransport(handler))
+    rest = TapetideRESTClient(cfg, token="rest-token", client=http_client)
+    try:
+        with pytest.raises(TapetideSubscriptionRequiredError, match="not included"):
+            rest.screen_by_mcap(150, 500)
     finally:
         http_client.close()
 

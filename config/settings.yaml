@@ -5,7 +5,7 @@ project:
   processed_dir: "data/processed"
 
 tapetide:
-  mode: "stub"
+  mode: "rest"
   mcp_base_url: "https://mcp.tapetide.com"
   rest_base_url: "https://api.tapetide.com"
   token_env: "TAPETIDE_TOKEN"
