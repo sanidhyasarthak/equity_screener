@@ -46,8 +46,16 @@ def _build_daily_bars(start: date, count: int, price: float = 100.0, volume: int
 
 def test_tapetide_config_defaults_and_factory() -> None:
     settings = load_settings("config/settings.yaml")
-    assert settings.tapetide.mode == "stub"
-    assert isinstance(create_tapetide_client(settings.tapetide), StubTapetideClient)
+    configured_client_types = {
+        "stub": StubTapetideClient,
+        "mcp": TapetideMCPClient,
+        "rest": TapetideRESTClient,
+    }
+    assert isinstance(
+        create_tapetide_client(settings.tapetide),
+        configured_client_types[settings.tapetide.mode],
+    )
+    assert isinstance(create_tapetide_client(TapetideConfig()), StubTapetideClient)
     assert isinstance(
         create_tapetide_client(TapetideConfig(mode="mcp")),
         TapetideMCPClient,
